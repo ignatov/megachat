@@ -126,6 +126,7 @@ export class ProjectReadEnv {
   appendFile(path) { return this.refused(path) }
   truncateFile(path) { return this.refused(path) }
   flushFile(path) { return this.refused(path) }
+  flushDir(path) { return this.refused(path) }
   renameFile(path) { return this.refused(path) }
   createDir(path) { return this.refused(path) }
   remove(path) { return this.refused(path) }
