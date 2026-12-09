@@ -447,6 +447,37 @@ test('bin/codex starts the Codex of the user, else the Codex that npm installed 
   assert.equal(exec, '--profile jetbrains-central exec hello')
 })
 
+test('the model registry has Gemini 4 Neon of pi-ai on the Google route of Central, and the choice of the main agent offers it with xhigh', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'megachat-gemini-'))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const central = join(directory, 'central')
+  // Invented values: the output of `central run pi` has a route for each provider.
+  await writeFile(central, `#!/bin/sh\nprintf '%s' '${JSON.stringify({
+    anthropic: { apiKey: 'Ka1', baseUrl: 'http://127.0.0.1:9/wire/Ka1/pi/anthropic' },
+    'google-vertex': { apiKey: 'Gv2', baseUrl: 'http://127.0.0.1:9/wire/Gv2/pi/vertex/v1beta1/projects/wire-project/locations/wire-location' } })}'\n`, { mode: 0o755 })
+  const models = new CentralConfigurationService({ central, environment: { PATH: '/usr/bin' } }).models()
+  const neon = models.getModel('google-vertex', 'gemini-4-neon')
+  assert.deepEqual([neon.name, neon.api, neon.contextWindow, neon.reasoning], ['Gemini 4 Neon', 'google-vertex', 1048576, true])
+  const auth = await models.getAuth(neon)
+  assert.deepEqual([auth.auth.apiKey, auth.auth.baseUrl, auth.source],
+    ['Gv2', 'http://127.0.0.1:9/wire/Gv2/pi/vertex/v1beta1/projects/wire-project/locations/wire-location', 'JetBrains Central'])
+  assert.equal((await models.getAuth(models.getModel('anthropic', 'claude-opus-5-5'))).auth.apiKey, 'Ka1')
+  const { MegachatSettings, SettingsStore } = await import('../src/Settings.mjs')
+  const settings = new MegachatSettings(await SettingsStore.open(undefined), { models, environment: {} })
+  assert.ok(settings.mainAgent().model.options.some(option => option.value === 'google-vertex/gemini-4-neon' && option.name === 'Gemini 4 Neon'))
+  const chosen = await settings.setMainAgent('model', 'google-vertex/gemini-4-neon')
+  assert.equal(chosen.model.value, 'google-vertex/gemini-4-neon')
+  // The registry of pi-ai gives Gemini 4 Neon the levels low, medium, high and xhigh, so the default level low stays.
+  assert.deepEqual([chosen.thinking.value, chosen.thinking.options.map(option => option.value)], ['low', ['low', 'medium', 'high', 'xhigh']])
+  assert.equal((await settings.setMainAgent('thinking', 'xhigh')).thinking.value, 'xhigh')
+  // Gemini 4 Neon has no level max: a choice of max gets the next level that it supports.
+  await settings.setMainAgent('model', 'anthropic/claude-opus-5-5')
+  await settings.setMainAgent('thinking', 'max')
+  assert.equal((await settings.setMainAgent('model', 'google-vertex/gemini-4-neon')).thinking.value, 'xhigh')
+  // The registry has one Google model for the route of Central, and its definition comes from pi-ai.
+  assert.deepEqual(models.getModels().filter(model => model.provider === 'google-vertex').map(model => model.id), ['gemini-4-neon'])
+})
+
 test('the Central configuration gives the secret filter its exact key and base URL, also after a refresh, and keeps them in the memory only', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'megachat-secrets-'))
   t.after(() => rm(directory, { force: true, recursive: true }))

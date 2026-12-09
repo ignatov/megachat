@@ -6,11 +6,13 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { createModels } from '@earendil-works/pi-ai/models'
+import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic'
+import { googleVertexApi } from '@earendil-works/pi-ai/api/google-vertex.lazy'
+import { GOOGLE_VERTEX_MODELS } from '@earendil-works/pi-ai/providers/google-vertex.models'
 import { logEvent, logFailure, MegachatError, requireCondition } from './messages.mjs'
 import { KnownSecrets } from './SessionText.mjs'
-import { DEFAULT_CLAUDE_MODEL, modelRef } from './Settings.mjs'
+import { DEFAULT_CLAUDE_MODEL, GEMINI_PROVIDER, modelRef } from './Settings.mjs'
 
 const execute = promisify(execFile)
 
@@ -71,6 +73,17 @@ function bundledCodex() {
   }
   catch { return undefined }
 }
+
+/** The IDs of the models of the Google route of Central that Megachat offers. */
+const GEMINI_MODEL_IDS = ['gemini-4-neon']
+/**
+ * The models of the Google route of Central, `google-vertex` in the output of `central run pi`: the definitions of the
+ * registry of pi-ai for [GEMINI_MODEL_IDS], with their context window, output limit, prices and reasoning levels. Gemini
+ * 4 Neon has the levels `low`, `medium`, `high` and `xhigh`. The route of Central accepts the model ID `gemini-4-neon`
+ * and the level `XHIGH`: requests on 2026-12-08 and 2026-12-09 got an answer (see `docs/manual-checks.md`). The other
+ * models of the registry are not in the list, because no check showed that the route accepts them.
+ */
+export const GEMINI_MODELS = Object.values(GOOGLE_VERTEX_MODELS).filter(model => GEMINI_MODEL_IDS.includes(model.id))
 
 /** The IDE passes the ACP command of its installed Claude and Codex agents in these variables. */
 export const CLAUDE_ACP_VARIABLE = 'MEGACHAT_CLAUDE_ACP'
@@ -214,13 +227,16 @@ export class CentralConfigurationService {
     return [dirname(this.central), path].filter(Boolean).join(delimiter)
   }
 
-  async pi(signal) {
+  /**
+   * The key and the base URL of the [route] of pi in Central: `anthropic`, or `google-vertex` for the Gemini models.
+   */
+  async pi(signal, route = 'anthropic') {
     try {
       const result = await execute(this.central, ['run', 'pi'], {
         env: { ...process.env, PATH: `${BIN}${delimiter}${this.centralPath()}` },
         timeout: 15000, maxBuffer: 128000, signal,
       })
-      const configuration = JSON.parse(result.stdout).anthropic
+      const configuration = JSON.parse(result.stdout)[route]
       this.validate(configuration)
       this.remember(configuration)
       return configuration
@@ -273,6 +289,14 @@ export class CentralConfigurationService {
       stream: (model, context, options) => provider.stream(withoutFallbacks(model), context, omitted(options)),
       streamSimple: (model, context, options) => provider.streamSimple(withoutFallbacks(model), context, omitted(options)),
     })
+    // The Vertex adapter of pi-ai refuses a fetch of its own, so the requests of Gemini get no log line of [logFailedRequests].
+    models.setProvider(createProvider({
+      id: GEMINI_PROVIDER, name: 'Google through JetBrains Central', models: GEMINI_MODELS, api: googleVertexApi(),
+      auth: { apiKey: { name: 'JetBrains Central', resolve: async ({ signal }) => {
+        const { baseUrl, apiKey } = await this.pi(signal, 'google-vertex')
+        return { auth: { baseUrl, apiKey }, source: 'JetBrains Central' }
+      } } },
+    }))
     return models
   }
 
