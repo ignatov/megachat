@@ -223,6 +223,54 @@ names, and no name, ID or repository of a session.
 - The part `cloud` of the morning report for the last 24 hours had 2 finished sessions, 0 failed, 0 waiting and 1 running.
 - The check did not run a daemon, did not show a note in Air, and did not try a missing login. See the open checks.
 
+One manual check of Gemini 4 Neon and of Junie ran on 2026-12-08 on macOS with the Central CLI of the user, Junie
+26.11.4 (4231.4) from the ACP registry of IntelliJ IDEA 2027.1, and new temporary projects. No check read or printed a
+key: each script printed only the names of the fields and a base URL without the segment after `/wire/`.
+
+- `central run pi` gave three routes: `anthropic`, `openai` and `google-vertex`. The base URL of `google-vertex` ends
+  in `/pi/vertex/v1beta1/projects/wire-project/locations/wire-location`.
+- The source of the model ID: the log of Junie in `~/.junie/logs` lists `google-gemini-4-neon` with the wire name
+  `gemini-4-neon`, and a thread of Air recorded the model value `v1:15:proxy:ingrazzio:gemini-4-neon` with the name
+  "Gemini 4 Neon". The registry of pi-ai 1.5.1 has `gemini-4-argon` but no Neon.
+- The Vertex adapter of pi-ai with the route `google-vertex` and the model `gemini-4-neon` answered "pong" with the stop
+  reason `stop`. A second request with a tool `agents_list` gave a tool call with the right arguments, and the request
+  after the tool result gave the text of the answer.
+- A main agent on `google-vertex/gemini-4-neon` through `PiMegachatService`, the daemon server and the ACP bridge, with
+  in-memory state, answered "Available agents: claude, codex, junie, pi." with `end_turn`, and then offered the setup.
+- `central run junie -- --acp=true` with a stub `junie` on the `PATH` showed the arguments of Central:
+  `--mcp-location=~/.jetbrains-central/provisioned/junie/air --acp=true`, and the variable `JUNIE_PROXY_CONFIG` with
+  one proxy `central` of the kind `Ingrazzio`, the default model `claude-opus-5` and a hook `central proxy start`.
+- The real Junie through that route: `initialize` gave `loadSession`, `mcpCapabilities.http`,
+  `_meta.steering.supported: true` and the auth method `jetbrains-account`. `session/new` needed no login. The option
+  `model` had the value `v1:13:proxy:central:gpt-6.1-terra` and listed `mix.normal`, `mix.hard`, `mix.frontier`,
+  `v1:13:proxy:central:claude-opus-5-5`, `v1:13:proxy:central:gemini-4-neon` and `v1:13:proxy:central:gemini-4-argon`.
+  The options `mode`, `effort` (`low`) and `brave_mode` (`on`) were there too. So the number after `v1:` is not the
+  same as in Air.
+- `childLaunch('junie')` of this build found the Junie of `IntelliJIdea2027.1/acp-agents/junie/4231.4.0`, and the shim
+  `bin/junie` started it. After `session/set_config_option` with `v1:13:proxy:central:gemini-4-neon`, the prompt "Reply
+  with the one word pong" gave "pong" with `end_turn`, and the last `config_option_update` gave that model.
+- A steering request 2.5 s into a long reply gave `injected`, and the reply ended with the steered word. A new Junie
+  process loaded the session with `session/load`, and the answer held `configOptions` with the model of the session.
+
+A second manual check of the level `xhigh` of Gemini 4 Neon ran on 2026-12-09 with the same Central CLI and Junie
+4231.4, in a temporary project. No script printed a key.
+
+- Through the route `google-vertex`, `@google/genai` sent `thinkingConfig.thinkingLevel` to `gemini-4-neon`. `LOW`,
+  `HIGH`, `XHIGH` and `MAX` each got an answer with thought tokens. `BOGUS` got the error 400 `Invalid value at
+  'generation_config.thinking_config.thinking_level'`, so the route checks the value.
+- pi-ai 1.8.0 through `CentralConfigurationService.models()` of this build, with `reasoning: 'xhigh'`, sent
+  `thinkingConfig: { includeThoughts: true, thinkingLevel: 'XHIGH' }`. The answer "Yes" had the stop reason `stop` and
+  1330 reasoning tokens.
+- The real Junie listed the option `effort` (category `thought_level`) with `none`, `low`, `medium`, `high`, `xhigh` and
+  `max`. The value of Gemini 4 Neon in the option `model` gave
+  `_meta.jetbrains.air.reasoningEfforts: { values: [low, medium, high, xhigh], recommended: medium }`. Gemini 4 Argon
+  and Carbon gave `low`, `medium` and `high`. A new session started with the model `gpt-6.1-terra` and the effort
+  `low`, its recommended effort. After the model request for Neon, the effort was `medium`. Then `effort=xhigh` gave
+  the current value `xhigh`, and `effort=max` got the error -32602 "Unsupported effort 'max' for model 'gemini-4-neon'.
+  Supported values: [low, medium, high, xhigh]".
+- Through Central, the value of Neon in the option `model` was
+  `v1:35:proxy:JetBrains Air (Google Vertex):gemini-4-neon`, and `junieModelValue` finds it by its end `:gemini-4-neon`.
+
 ## Open checks
 
 These checks need the author by hand. Each one names its OpenSpec change.
@@ -310,3 +358,6 @@ These checks need the author by hand. Each one names its OpenSpec change.
   of `~/.jetbrains/acp.json`, such as a test VM, install Megachat and open a Megachat session in Air. Run `uninstall`
   in a terminal, then send a message in that session. Record whether Air reads `acp.json` again, whether it starts
   `acp` again and so a new daemon, and what the chat shows.
+- `junie-child-gemini-neon` (task 3.6, open): in Air, pick Gemini 4 Neon in the model chooser of Megachat and send a
+  prompt. Then delegate a small task with `agent=junie`, steer it, and send a follow-up. Record the rows, the
+  transcript and the model of the Junie session in Air.
