@@ -45,6 +45,11 @@ export const DEFAULT_CLAUDE_MODEL = 'anthropic/claude-sonnet-5-5'
  */
 export const GEMINI_PROVIDER = 'google-vertex'
 export const GEMINI_NEON_MODEL = `${GEMINI_PROVIDER}/gemini-4-neon`
+/**
+ * The model of a Junie child by default: Gemini 4 Neon. Junie names a model by its own ID, without a provider. Its
+ * model option `model` has a value such as `v1:13:proxy:central:gemini-4-neon` through Central.
+ */
+export const DEFAULT_JUNIE_MODEL = 'gemini-4-neon'
 /** The cache retention of pi-ai for each value of `cache.ttl`. */
 export const CACHE_RETENTION = { '1h': 'long', '5m': 'short' }
 export const ONBOARDING_STATES = ['pending', 'done', 'skipped']
@@ -57,7 +62,9 @@ export const ONBOARDING_STATES = ['pending', 'done', 'skipped']
 export const DEFAULTS = 2
 const EARLIER_DEFAULTS = { 'sessions.index': 'off' }
 /** The default agents of a new child task. A pi child cannot change code, so it is no default: the user names it. */
-export const CHILD_AGENTS = ['claude', 'codex']
+export const CHILD_AGENTS = ['claude', 'codex', 'junie']
+/** Each agent of a child run. */
+export const RUN_AGENTS = [...CHILD_AGENTS, 'pi']
 /** The time limit of a child run in minutes by default, the value of `children.timeoutMinutes`. */
 export const DEFAULT_CHILD_TIMEOUT_MINUTES = 240
 
@@ -166,6 +173,19 @@ const codexModel = value => {
   if (text === 'inherit') return 'inherit'
   return text.startsWith('openai/') && CODEX_MODEL_ID.test(modelRef(text).modelId) ? text : undefined
 }
+/**
+ * A model ID of Junie, such as `gemini-4-neon`, `claude-opus-5-5` or the preset `mix.hard`: small letters, digits, dots,
+ * dashes and underscores. Junie lists its models for the route of Central, and the value of its option holds the ID at its end.
+ */
+const JUNIE_MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,99}$/
+/**
+ * `inherit`, or a model ID of Junie. The registry need not know the model. A Junie child refuses a model that Junie does
+ * not list, and the run then fails before its prompt.
+ */
+const junieModel = value => {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text === 'inherit' || JUNIE_MODEL_ID.test(text) ? text : undefined
+}
 const modelValues = ({ models }) => ({ values: models.getModels().map(model => ({ value: `${model.provider}/${model.id}`, name: model.name,
   contextWindow: model.contextWindow, usdPerMillionTokens: model.cost })), note: message('settings.model.measurement') })
 const thinkingLevels = model => model?.reasoning ? getSupportedThinkingLevels(model) : [...MODEL_THINKING_LEVELS]
@@ -264,6 +284,8 @@ export const SETTINGS = [
     allowed: () => ({ values: ['inherit'], other: message('settings.claudeModel.other') }) },
   { key: 'children.codexModel', default: 'inherit', applies: 'nextChild', project: true, validate: codexModel,
     allowed: () => ({ values: ['inherit'], other: message('settings.codexModel.other') }) },
+  { key: 'children.junieModel', default: DEFAULT_JUNIE_MODEL, applies: 'nextChild', project: true, validate: junieModel,
+    allowed: () => ({ values: [DEFAULT_JUNIE_MODEL, 'inherit'], other: message('settings.junieModel.other') }) },
   { key: 'children.permissionMode', default: 'inherit', applies: 'nextChild', project: true, validate: choice(Object.keys(CLAUDE_PERMISSION_MODES)),
     allowed: () => ({ values: Object.keys(CLAUDE_PERMISSION_MODES) }) },
   { key: 'children.commit', default: 'allow', applies: 'nextChild', project: true, validate: choice(CHILD_PERMISSIONS), allowed: () => ({ values: CHILD_PERMISSIONS }) },

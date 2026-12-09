@@ -51,6 +51,26 @@ async function refuseSettingsBaseUrl(cwd, baseUrl, resolveSettings) {
 const withoutBypass = request => Array.isArray(request?.options)
   ? { ...request, options: request.options.filter(option => !/bypass/i.test(String(option?.optionId))) } : request
 
+/** The setting of the model of each ACP child agent. */
+const MODEL_SETTINGS = { claude: 'children.claudeModel', codex: 'children.codexModel', junie: 'children.junieModel' }
+
+/**
+ * The value of the option `model` of a Junie session for the model ID [id] of `children.junieModel`, or `undefined`
+ * when Junie does not list the model. Junie groups the values of the option, and a value holds the route and the ID,
+ * such as `v1:13:proxy:central:gemini-4-neon`. A preset, such as `mix.hard`, is a value of its own.
+ */
+export function junieModelValue(configOptions, id) {
+  const values = optionValues(configOptions, 'model').map(item => item.value)
+  return values.find(value => value === id) ?? values.find(value => value.endsWith(`:${id}`))
+}
+
+/** The values of the option [id] of the `configOptions` of a session, also of the values in a group. */
+const optionValues = (configOptions, id) => {
+  const option = Array.isArray(configOptions) ? configOptions.find(item => item?.id === id) : undefined
+  return (option?.options ?? []).flatMap(item => Array.isArray(item?.options) ? item.options : [item])
+    .filter(item => typeof item?.value === 'string')
+}
+
 /** The extension request of the Claude and Codex adapters that adds a message to the turn that runs. */
 const STEER_METHOD = '_session/steering'
 /** The limit of the error output of a child agent, in MB. Above it, Megachat stops the run. */
@@ -260,7 +280,7 @@ export class AcpRunService {
       const choice = values['children.permissionMode'] ?? 'inherit'
       const mode = agent === 'claude' ? CLAUDE_PERMISSION_MODES[choice] : undefined
       // The model setting of the agent. `inherit` gives no model, so the configuration of the agent decides.
-      const modelKey = agent === 'claude' ? 'children.claudeModel' : agent === 'codex' ? 'children.codexModel' : undefined
+      const modelKey = MODEL_SETTINGS[agent]
       const model = modelKey && (values[modelKey] ?? 'inherit') !== 'inherit' ? values[modelKey] : undefined
       const configured = await this.configuration.childLaunch(agent)
       const launch = { ...configured, ...Object.fromEntries(Object.entries(this.launch).filter(([, value]) => value !== undefined)) }
@@ -353,22 +373,23 @@ export class AcpRunService {
           promptSuggestions: false, allowDangerouslySkipPermissions: false } } } } : {}),
       }
       let sessionId
+      // The answer to `session/new` or `session/load`. Its `configOptions` give the model values of a Junie session.
+      let opened
       if (run.providerSessionId) {
-        requireCondition(initialized.agentCapabilities?.loadSession, 'agentLoad')
         request = methods.agent.session.load
-        await ctx.request(methods.agent.session.load, { ...params, sessionId: run.providerSessionId })
+        opened = await ctx.request(methods.agent.session.load, { ...params, sessionId: run.providerSessionId })
         sessionId = run.providerSessionId
       }
       else {
         request = methods.agent.session.new
-        const session = await ctx.request(methods.agent.session.new, params)
-        sessionId = session.sessionId
+        opened = await ctx.request(methods.agent.session.new, params)
+        sessionId = opened.sessionId
       }
       // A refusal of the adapter is an error answer with a JSON-RPC code. The run then fails and sends no prompt. A closed
       // connection is another error, and the run then gets a continuation as after a crash.
       // The refusal keeps the answer as its cause, so the log gets the answer, and the run keeps the fixed text.
-      const refused = (code, value) => error => {
-        throw Number.isInteger(error?.code) ? Object.assign(new MegachatError(code, value), { cause: error }) : error
+      const refused = (code, ...values) => error => {
+        throw Number.isInteger(error?.code) ? Object.assign(new MegachatError(code, ...values), { cause: error }) : error
       }
       if (model) {
         // The adapter switches a session to `model` of the settings of Claude Code, also of `~/.claude/settings.json`,
@@ -376,9 +397,13 @@ export class AcpRunService {
         // `inherit`, that stays so. An explicit model of the setting goes in its own request. It comes before the mode,
         // because a change of the model can change the mode `auto`. The Codex adapter takes the same request. It refuses
         // a model that is not in the model list of Codex, and the next turn uses the model that it took.
+        // A Junie session takes the value of its option that holds the model ID. Without such a value, Junie does not
+        // list the model, and the run fails before its prompt.
+        const value = agent === 'junie' ? junieModelValue(opened?.configOptions, model) : modelRef(model).modelId
+        if (value === undefined) throw new MegachatError('childJunieModel', model)
         request = methods.agent.session.setConfigOption
-        await ctx.request(methods.agent.session.setConfigOption, { sessionId, configId: 'model', value: modelRef(model).modelId })
-          .catch(refused(agent === 'codex' ? 'childCodexModel' : 'childModel', model))
+        await ctx.request(methods.agent.session.setConfigOption, { sessionId, configId: 'model', value })
+          .catch(refused({ codex: 'childCodexModel', junie: 'childJunieModel' }[agent] ?? 'childModel', model))
       }
       // The adapter takes the start mode from `permissions.defaultMode` of each settings file of Claude Code, also of the
       // files of the user, whatever `settingSources` says, and a load continues in the mode of the transcript. It ignores

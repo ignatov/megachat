@@ -9,7 +9,7 @@ import { CHILD_AGENTS } from './Settings.mjs'
 
 export const ACCOUNT_CHECK_TIMEOUT_MS = 30000
 const AUTH_REQUIRED = RequestError.authRequired().code
-const NAMES = { claude: 'Claude Code', codex: 'Codex' }
+const NAMES = { claude: 'Claude Code', codex: 'Codex', junie: 'Junie' }
 
 /** The result of an agent that failed at [step]. The texts come from the resources, never from the agent. */
 const failure = (agent, step, login = 'unknown') => ({ agent, status: 'failed', login, problem: message(`accounts.${step}`, NAMES[agent]),
@@ -24,7 +24,10 @@ const failure = (agent, step, login = 'unknown') => ({ agent, status: 'failed', 
 async function checkAgent(configuration, agent, { cwd, timeoutMs, launch: overrides = {} }) {
   let launch
   try { launch = { ...await configuration.childLaunch(agent), ...overrides } }
-  catch (error) { return failure(agent, error instanceof MegachatError && error.code === 'central' ? 'central' : 'start') }
+  catch (error) {
+    return failure(agent, error instanceof MegachatError && error.code === 'central' ? 'central'
+      : error instanceof MegachatError && error.code === 'junieMissing' ? 'missing' : 'start')
+  }
   let step = 'start'
   let timer
   let connection
@@ -72,7 +75,18 @@ async function checkAgent(configuration, agent, { cwd, timeoutMs, launch: overri
 /**
  * Checks each agent in parallel, each one with its own time limit. [configuration] gives the launch of an agent, as for
  * a child run. [cwd] is the directory of the session of the check: the workspace of Megachat, not a project.
+ * [agents] gives the agents to check: Claude Code and Codex always, and Junie when Megachat finds a Junie or a setting
+ * selects it.
  */
-export async function checkAccounts(configuration, { cwd, timeoutMs = ACCOUNT_CHECK_TIMEOUT_MS, launch } = {}) {
-  return { accounts: await Promise.all(CHILD_AGENTS.map(agent => checkAgent(configuration, agent, { cwd, timeoutMs, launch }))) }
+export async function checkAccounts(configuration, { cwd, timeoutMs = ACCOUNT_CHECK_TIMEOUT_MS, launch, agents = ['claude', 'codex'] } = {}) {
+  return { accounts: await Promise.all(agents.map(agent => checkAgent(configuration, agent, { cwd, timeoutMs, launch }))) }
+}
+
+/**
+ * The agents of the check: Claude Code, Codex, and Junie when [configuration] finds a Junie or [selected] is true. A
+ * user without Junie who did not select it gets no result for it.
+ */
+export async function accountAgents(configuration, selected = false) {
+  const found = !selected && configuration.junie ? await configuration.junie().catch(() => undefined) : undefined
+  return CHILD_AGENTS.filter(agent => agent !== 'junie' || selected || found !== undefined)
 }

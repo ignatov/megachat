@@ -29,6 +29,17 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 // "Error: late reason" on the error output and an exit), or app-server (the code 1001 of codex-acp with a message of two
 // lines).
 const startFailure = process.env.FAKE_ACP_NEW
+// FAKE_ACP_MODEL_OPTIONS lists the values of the option `model` of a session, as Junie gives them in its answer to
+// session/new and session/load: the first value in a group of its own, the other values in a second group.
+const configOptions = () => {
+  const values = process.env.FAKE_ACP_MODEL_OPTIONS?.split(',')
+  if (!values) return {}
+  const entry = value => ({ value, name: value })
+  const group = (name, items) => ({ group: name, name, options: items.map(entry) })
+  return { configOptions: [{ type: 'select', id: 'mode', name: 'Mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] },
+    { type: 'select', id: 'model', name: 'Model', category: 'model', currentValue: values[0],
+      options: [group('default', values.slice(0, 1)), group('central', values.slice(1))] }] }
+}
 agent({ name: 'fake-claude' })
   .onRequest(methods.agent.initialize, async () => {
     for (const chunk of JSON.parse(process.env.FAKE_ACP_STDERR ?? '[]')) {
@@ -76,7 +87,7 @@ agent({ name: 'fake-claude' })
     // The options of a Claude session, so a test can read the settings sources and the session settings.
     if (ctx.params._meta?.claudeCode) await writeFile(join(process.cwd(), 'claude-options.json'), JSON.stringify(ctx.params._meta.claudeCode.options))
     await writeFile(join(process.cwd(), 'agent.pid'), String(process.pid))
-    return { sessionId: 'fake-session' }
+    return { sessionId: 'fake-session', ...configOptions() }
   })
   .onRequest(methods.agent.session.load, async ctx => {
     servers = ctx.params.mcpServers
@@ -86,7 +97,7 @@ agent({ name: 'fake-claude' })
     await ctx.client.notify(methods.client.session.update, {
       sessionId: 'fake-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old replay' } },
     })
-    return {}
+    return configOptions()
   })
   // Each mode request, so a test can read the mode that the daemon sends. FAKE_ACP_MODES lists the modes of the
   // session, as the adapter lists the modes that the settings of Claude Code allow. The value exit ends the agent.

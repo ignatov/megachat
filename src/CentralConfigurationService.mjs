@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants, existsSync } from 'node:fs'
-import { access, readFile, stat } from 'node:fs/promises'
+import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -84,6 +84,67 @@ const GEMINI_MODEL_IDS = ['gemini-4-neon']
  * models of the registry are not in the list, because no check showed that the route accepts them.
  */
 export const GEMINI_MODELS = Object.values(GOOGLE_VERTEX_MODELS).filter(model => GEMINI_MODEL_IDS.includes(model.id))
+
+/**
+ * The variable that gives the path of a Junie executable. Without it, Megachat takes `junie` of the `PATH`, then the
+ * newest Junie that a JetBrains IDE or Air installed from the ACP registry (see [findJunie]).
+ */
+export const JUNIE_VARIABLE = 'MEGACHAT_JUNIE'
+/** The variable that tells the shim `bin/junie` which Junie to start. */
+export const JUNIE_PATH_VARIABLE = 'MEGACHAT_JUNIE_PATH'
+
+/** Compares two version names such as `4231.4.0` part by part, as numbers. */
+const compareVersions = (left, right) => {
+  const a = left.split('.').map(Number)
+  const b = right.split('.').map(Number)
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] || 0) - (b[index] || 0)
+    if (difference) return difference
+  }
+  return 0
+}
+
+/**
+ * The directories in which a JetBrains IDE and Air keep the agents of the ACP registry, one for each product, such as
+ * `IntelliJIdea2027.1`. Each one holds `acp-agents/junie/<version>/junie` after the install of Junie.
+ */
+export function jetbrainsCaches(home = homedir(), platform = process.platform, environment = process.env) {
+  if (platform === 'darwin') return [join(home, 'Library/Caches/JetBrains')]
+  if (platform === 'win32') return environment.LOCALAPPDATA ? [join(environment.LOCALAPPDATA, 'JetBrains')] : []
+  return [join(environment.XDG_CACHE_HOME || join(home, '.cache'), 'JetBrains')]
+}
+
+/**
+ * The Junie executable of a child: the path of `MEGACHAT_JUNIE`, else the first `junie` of the `PATH` outside the
+ * directory `bin` of Megachat, else the newest `acp-agents/junie/<version>/junie` of [caches]. `undefined` when no
+ * file is found that the user can run.
+ */
+export async function findJunie({ environment = process.env, caches = jetbrainsCaches(homedir(), process.platform, environment) } = {}) {
+  const name = process.platform === 'win32' ? 'junie.exe' : 'junie'
+  const explicit = environment[JUNIE_VARIABLE]?.trim()
+  if (explicit) return await executableFile(explicit) ? explicit : undefined
+  const bin = BIN.replace(/[/\\]$/, '')
+  for (const directory of (environment.PATH ?? '').split(delimiter).filter(Boolean)) {
+    if (directory.replace(/[/\\]$/, '') === bin) continue
+    if (await executableFile(join(directory, name))) return join(directory, name)
+  }
+  const found = []
+  for (const cache of caches) {
+    let products = []
+    try { products = await readdir(cache) }
+    catch { continue }
+    for (const product of products) {
+      let versions = []
+      try { versions = await readdir(join(cache, product, 'acp-agents', 'junie')) }
+      catch { continue }
+      for (const version of versions.filter(item => /^\d+(\.\d+)*$/.test(item))) {
+        const file = join(cache, product, 'acp-agents', 'junie', version, name)
+        if (await executableFile(file)) found.push({ version, file })
+      }
+    }
+  }
+  return found.sort((left, right) => compareVersions(right.version, left.version) || left.file.localeCompare(right.file))[0]?.file
+}
 
 /** The IDE passes the ACP command of its installed Claude and Codex agents in these variables. */
 export const CLAUDE_ACP_VARIABLE = 'MEGACHAT_CLAUDE_ACP'
@@ -353,6 +414,11 @@ export class CentralConfigurationService {
     }
   }
 
+  /** The Junie executable of a Junie child (see [findJunie]). A test replaces it. */
+  junie() {
+    return findJunie({ environment: this.environment })
+  }
+
   /** The environment of a Codex child and of the Codex history: no variable of Claude Code. */
   codexEnvironment() {
     return this.baseEnvironment(claudeVariable)
@@ -387,7 +453,8 @@ export class CentralConfigurationService {
    * Central, and `bin/codex` starts the Codex ACP command that the IDE passed. The module system finds the installed
    * agent: in a checkout it is in `node_modules` of the checkout, and in an installed copy it is next to the copy.
    * The model of a Claude launch goes in the options of the session. The model of the settings of Claude Code wins over
-   * it, and an explicit value of `children.claudeModel` wins over both.
+   * it, and an explicit value of `children.claudeModel` wins over both. Junie runs through Central too, with the shim
+   * `bin/junie` first on the `PATH`, and fails with `junieMissing` when [junie] finds no Junie.
    */
   async childLaunch(agent) {
     if (agent === 'claude') {
@@ -395,6 +462,15 @@ export class CentralConfigurationService {
         args: [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))] }
       return { command: claude.command, args: claude.args, ...(claude.cwd ? { cwd: claude.cwd } : {}),
         model: modelRef(DEFAULT_CLAUDE_MODEL).modelId, env: { ...claude.env, ...await this.childEnvironment() } }
+    }
+    if (agent === 'junie') {
+      // Central starts `junie` of the `PATH` with the route of Central in `JUNIE_PROXY_CONFIG`. The shim `bin/junie`
+      // comes first there, and it starts the Junie that [junie] found. Junie gets no variable of Claude Code.
+      const junie = await this.junie()
+      requireCondition(junie, 'junieMissing')
+      const env = this.codexEnvironment()
+      return { command: this.central, args: ['run', 'junie', '--', '--acp=true'],
+        env: { ...env, [JUNIE_PATH_VARIABLE]: junie, PATH: `${BIN}${delimiter}${env.PATH}` } }
     }
     requireCondition(agent === 'codex')
     const env = this.codexEnvironment()

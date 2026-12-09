@@ -415,3 +415,46 @@ test('a Codex model that the agent refuses fails the run before the prompt, with
   assert.deepEqual(await configs(), ['model=gpt-unknown-9 before the prompt'])
   await assert.rejects(prompts(), { code: 'ENOENT' })
 })
+
+test('a Junie child gets the value of the model option of Junie that holds the model ID of children.junieModel, also in a follow-up', { timeout: 30000 }, async t => {
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:claude-opus-5-5,v1:13:proxy:central:gemini-4-neon' }
+  // A settings.json of an earlier build has no key children.junieModel. It opens with the default gemini-4-neon.
+  const { service, cwd, turn, launched, configs, modes } = await fixture(t, { 'children.agent': 'junie', 'children.permissionMode': 'ask' },
+    { childLaunch: async () => ({ env }) })
+  assert.deepEqual([service.settings.entry('children.junieModel').value, service.settings.entry('children.junieModel').source],
+    ['gemini-4-neon', 'default'])
+  const section = async () => (await service.root.agent(BACKGROUND_CONTEXT)).sections.find(item => item.key === 'settings').render()
+  assert.ok((await section()).includes(message('instructions.junie', 'gemini-4-neon')))
+  let state = await turn('first', call('agents_spawn', { cwd, prompt: 'first task' }), fauxAssistantMessage('Started.'))
+  const [first] = Object.values(state.runs)
+  assert.deepEqual([first.agent, first.status, first.serviceSession], ['junie', 'completed', false])
+  // A follow-up loads its session, and the session of the load gets the model of the setting again.
+  state = await turn('second', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'claude-opus-5-5' }),
+    call('agents_send', { childSessionId: first.childSessionId, cwd, prompt: 'follow-up' }), fauxAssistantMessage('Sent.'))
+  assert.deepEqual(Object.values(state.runs).map(run => run.status), ['completed', 'completed'])
+  assert.equal(JSON.parse(await readFile(join(cwd, 'session-request.json'), 'utf8')).operation, 'load')
+  // A preset of Junie is a value of its own. inherit sends no model request.
+  await turn('third', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'mix.normal' }),
+    call('agents_spawn', { cwd, prompt: 'third task' }), fauxAssistantMessage('Started.'))
+  await turn('fourth', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'inherit' }),
+    call('agents_spawn', { cwd, prompt: 'fourth task' }), fauxAssistantMessage('Started.'))
+  assert.deepEqual(launched, ['junie', 'junie', 'junie', 'junie'])
+  assert.deepEqual(await configs(), ['model=v1:13:proxy:central:gemini-4-neon before the prompt',
+    'model=v1:13:proxy:central:claude-opus-5-5 before the prompt', 'model=mix.normal before the prompt'])
+  // children.permissionMode is a setting of a Claude child only.
+  assert.deepEqual(await modes(), [])
+})
+
+test('a Junie model that Junie does not list fails the run before the prompt, with no continuation', { timeout: 20000 }, async t => {
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:gemini-4-neon' }
+  const { cwd, turn, prompts, configs } = await fixture(t, { 'children.agent': 'junie', 'children.junieModel': 'gemini-9-xenon' },
+    { childLaunch: async () => ({ env }) })
+  t.mock.method(process.stderr, 'write', () => true)
+  const state = await turn('first', call('agents_spawn', { cwd, prompt: 'first task' }), fauxAssistantMessage('Started.'))
+  const runs = Object.values(state.runs)
+  assert.deepEqual([runs.length, runs[0].status, runs[0].autoResume], [1, 'interrupted', false])
+  assert.equal(runs[0].error, message('error.childJunieModel', 'gemini-9-xenon'))
+  // No value of the option holds the model, so Megachat sends no model request and no prompt.
+  assert.deepEqual(await configs(), [])
+  await assert.rejects(prompts(), { code: 'ENOENT' })
+})

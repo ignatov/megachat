@@ -118,7 +118,7 @@ test('the registry gives the environment, then the stored setting, then the defa
     'workday.enabled': false, 'workday.start': '09:00', 'workday.end': '19:00', 'workday.days': ['mon', 'tue', 'wed', 'thu', 'fri'],
     'workday.timezone': 'auto', 'workday.idleMinutes': 30, 'report.morning': false, 'update.auto': true, 'reply.suggestions': 'ghost', 'reply.language': 'auto', 'reply.length': 'short',
     'reply.quoteRequest': false, 'chat.html': 'auto',
-    'children.agent': 'claude', 'children.parallel': 3, 'children.piModel': 'anthropic/claude-haiku-5-5', 'children.claudeModel': 'inherit', 'children.codexModel': 'inherit', 'children.permissionMode': 'inherit', 'children.commit': 'allow', 'children.push': 'ask', 'children.daemonRestart': 'ask',
+    'children.agent': 'claude', 'children.parallel': 3, 'children.piModel': 'anthropic/claude-haiku-5-5', 'children.claudeModel': 'inherit', 'children.codexModel': 'inherit', 'children.junieModel': 'gemini-4-neon', 'children.permissionMode': 'inherit', 'children.commit': 'allow', 'children.push': 'ask', 'children.daemonRestart': 'ask',
     'children.timeoutMinutes': 240, 'children.showInProject': true,
     'projects.newRoot': '~/src', 'budget.dailyUsd': 0, 'memory.characters': 4000, 'memory.reflection': true, 'sessions.index': 'on', 'sessions.days': 180, 'sessions.notes': 'off',
     'cloud.sessions': 'off',
@@ -168,7 +168,7 @@ test('each setting accepts its allowed values and refuses each other value', asy
     'reply.length': [['detailed', 'detailed'], ['normal', 'normal']],
     'reply.quoteRequest': [['yes', true], [false, false]],
     'chat.html': [['on', 'on'], [' off ', 'off'], ['auto', 'auto']],
-    'children.agent': [['codex', 'codex'], [' claude ', 'claude']],
+    'children.agent': [['codex', 'codex'], [' claude ', 'claude'], ['junie', 'junie']],
     'children.parallel': [[1, 1], [' 8 ', 8], ['3', 3]],
     'children.piModel': [[FAST, FAST], [` ${DEEP} `, DEEP]],
     'children.permissionMode': [['ask', 'ask'], [' allowEdits ', 'allowEdits'], ['auto', 'auto'], ['inherit', 'inherit']],
@@ -178,6 +178,9 @@ test('each setting accepts its allowed values and refuses each other value', asy
     // A model ID of Codex needs no model of the registry either.
     'children.codexModel': [['inherit', 'inherit'], [' inherit ', 'inherit'], ['openai/gpt-5.5', 'openai/gpt-5.5'],
       [' openai/gpt-5.3-codex ', 'openai/gpt-5.3-codex'], ['openai/o4_mini', 'openai/o4_mini']],
+    // A model ID of Junie needs no model of the registry and has no provider. A preset of Junie is a value too.
+    'children.junieModel': [['inherit', 'inherit'], [' gemini-4-neon ', 'gemini-4-neon'], ['claude-opus-5-5', 'claude-opus-5-5'],
+      ['mix.hard', 'mix.hard']],
     'children.commit': [['deny', 'deny'], ['ask', 'ask']],
     'children.push': [['allow', 'allow']],
     'children.daemonRestart': [['deny', 'deny']],
@@ -213,7 +216,7 @@ test('each setting accepts its allowed values and refuses each other value', asy
     'reply.quoteRequest': ['never'],
     'chat.html': ['always', true, 1, ''],
     // A pi child cannot change code, so it is no default agent.
-    'children.agent': ['gemini', 'Claude', true, 'pi'],
+    'children.agent': ['gemini', 'Claude', 'Junie', true, 'pi'],
     'children.parallel': [0, 9, -1, 2.5, '10', 'many', true],
     'children.piModel': ['anthropic/claude-haiku-5-5', 'small', 'faux/', 7],
     // The setting takes its own names, not the mode names of Claude Code. It never offers the modes plan and bypassPermissions.
@@ -224,6 +227,9 @@ test('each setting accepts its allowed values and refuses each other value', asy
     // Codex selects a model by its base ID, so a reasoning level in brackets is not part of the value.
     'children.codexModel': [FAST, 'gpt-5.5', 'Inherit', '', 7, 'openai/', 'openai/gpt 5', 'openai/a/b', 'openai/-gpt',
       'openai/gpt-5.5[high]', `openai/${'a'.repeat(101)}`, 'OpenAI/gpt-5.5', 'anthropic/claude-sonnet-5-5'],
+    // A model ID of Junie has no provider, no space and no colon: Megachat finds the value of the option of Junie.
+    'children.junieModel': ['Inherit', '', 7, 'google-vertex/gemini-4-neon', 'gemini 4', '-neon', 'v1:13:proxy:central:gemini-4-neon',
+      'a'.repeat(101)],
     'children.commit': ['yes', true],
     'children.push': ['never'],
     'children.daemonRestart': ['', 1],

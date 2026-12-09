@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ndJsonStream } from '@agentclientprotocol/sdk/unstable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { AcpBridge } from './AcpBridge.mjs'
-import { checkAccounts } from './AgentAccountCheck.mjs'
+import { accountAgents, checkAccounts } from './AgentAccountCheck.mjs'
 import { CentralConfigurationService } from './CentralConfigurationService.mjs'
 import { AcpRunService } from './AcpRunService.mjs'
 import { ChildTranscripts } from './ChildTranscript.mjs'
@@ -92,7 +92,8 @@ async function daemon() {
         secrets: configuration.secrets, userInstructionsPath: join(directory, 'instructions.md'),
         settingsPath: join(directory, 'settings.json'), memoryPath: join(directory, 'memory.md'), workspacePath: join(directory, 'workspace'), stateDirectory: directory,
         spendPath: join(directory, 'spend.json'),
-        accountCheck: () => checkAccounts(configuration, { cwd: join(directory, 'workspace') }),
+        accountCheck: async () => checkAccounts(configuration, { cwd: join(directory, 'workspace'),
+          agents: await accountAgents(configuration, service.settings.values()['children.agent'] === 'junie') }),
         centralFailure: () => configuration.lastFailure,
         cloud: { central: configuration.central, environment: { ...process.env, PATH: configuration.centralPath() } } })
     proceed()
