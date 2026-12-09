@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+
+// `central run junie` starts `junie` of the `PATH`, and the launch of a Junie child puts this directory first there.
+// The shim starts the Junie that Megachat found, with the arguments of Central, such as `--mcp-location`, and of
+// Megachat, such as `--acp=true`. It keeps `MEGACHAT_JUNIE_PATH`, so a `junie` that Junie starts itself finds the same Junie.
+const junie = process.env.MEGACHAT_JUNIE_PATH
+if (!junie) {
+  process.stderr.write('MEGACHAT_JUNIE_PATH is not set.\n')
+  process.exit(1)
+}
+const child = spawn(junie, process.argv.slice(2), { stdio: 'inherit' })
+child.once('error', () => { process.exitCode = 1 })
+child.once('exit', code => { process.exitCode = code ?? 1 })

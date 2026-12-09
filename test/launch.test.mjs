@@ -10,7 +10,8 @@ import { inspect } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
-import { agentCommand, CentralConfigurationService, CLAUDE_ACP_VARIABLE, CODEX_ACP_VARIABLE, KEY_HELPER_TIMEOUT_MS } from '../src/CentralConfigurationService.mjs'
+import { agentCommand, CentralConfigurationService, CLAUDE_ACP_VARIABLE, CODEX_ACP_VARIABLE, findJunie, JUNIE_PATH_VARIABLE, JUNIE_VARIABLE,
+  KEY_HELPER_TIMEOUT_MS } from '../src/CentralConfigurationService.mjs'
 import { daemonBuild, megachatVersion, needsReplacement } from '../src/MegachatBuild.mjs'
 import { message } from '../src/messages.mjs'
 import { redactSecrets } from '../src/SessionText.mjs'
@@ -445,6 +446,55 @@ test('bin/codex starts the Codex of the user, else the Codex that npm installed 
   const exec = execFileSync(process.execPath, [shim, 'exec', 'hello'], { encoding: 'utf8', timeout: 20000,
     env: { HOME: directory, PATH: [user, '/usr/bin', '/bin'].join(delimiter), MEGACHAT_CODEX_ARGS: '["--profile","jetbrains-central"]' } }).trim()
   assert.equal(exec, '--profile jetbrains-central exec hello')
+})
+
+test('Megachat finds the Junie of MEGACHAT_JUNIE, else of the PATH, else the newest Junie of the ACP registry of a JetBrains IDE', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'megachat-junie-'))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const junie = async (path, mode = 0o755) => {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '#!/bin/sh\n', { mode })
+    return path
+  }
+  const caches = join(directory, 'caches')
+  await junie(join(caches, 'IntelliJIdea2026.3', 'acp-agents', 'junie', '4171.7.0', 'junie'))
+  const newest = await junie(join(caches, 'IntelliJIdea2027.1', 'acp-agents', 'junie', '4231.10.0', 'junie'))
+  await junie(join(caches, 'PyCharm2027.1', 'acp-agents', 'junie', '4231.4.0', 'junie'))
+  // A version directory without an executable, and a directory that is no version, do not count.
+  await junie(join(caches, 'GoLand2027.1', 'acp-agents', 'junie', '9999.0.0', 'junie'), 0o644)
+  await junie(join(caches, 'GoLand2027.1', 'acp-agents', 'junie', 'latest', 'junie'))
+  const user = await junie(join(directory, 'user', 'junie'))
+  const explicit = await junie(join(directory, 'custom', 'my-junie'))
+  const bin = fileURLToPath(new URL('../bin', import.meta.url))
+  assert.equal(await findJunie({ environment: { PATH: '/usr/bin' }, caches: [caches, join(directory, 'none')] }), newest)
+  // The directory bin of Megachat holds the shim, not a Junie.
+  assert.equal(await findJunie({ environment: { PATH: [bin, dirname(user)].join(delimiter) }, caches: [caches] }), user)
+  assert.equal(await findJunie({ environment: { PATH: dirname(user), [JUNIE_VARIABLE]: explicit }, caches: [caches] }), explicit)
+  // A path of MEGACHAT_JUNIE that the user cannot run gives no Junie, so the user sees the mistake.
+  assert.equal(await findJunie({ environment: { PATH: dirname(user), [JUNIE_VARIABLE]: join(directory, 'none') }, caches: [caches] }), undefined)
+  assert.equal(await findJunie({ environment: { PATH: '/usr/bin' }, caches: [join(directory, 'none')] }), undefined)
+})
+
+test('Junie runs through Central with the shim bin/junie first on PATH, the found Junie, and no variable of Claude Code', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'megachat-junie-launch-'))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const found = join(directory, 'junie')
+  await writeFile(found, '#!/bin/sh\nprintf "%s|" "$@"\n', { mode: 0o755 })
+  const configuration = new CentralConfigurationService({ central: '/central', environment: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'key',
+    CLAUDE_CODE_ENTRYPOINT: 'cli', MEGACHAT_HOME: '/state', [JUNIE_VARIABLE]: found } })
+  const launch = await configuration.childLaunch('junie')
+  assert.deepEqual([launch.command, launch.args], ['/central', ['run', 'junie', '--', '--acp=true']])
+  assert.equal(launch.env[JUNIE_PATH_VARIABLE], found)
+  assert.deepEqual(Object.keys(launch.env).filter(name => /^(ANTHROPIC_|CLAUDE)/.test(name) || name === 'MEGACHAT_HOME'), [])
+  const path = launch.env.PATH.split(delimiter)
+  assert.equal(path[0].replace(/\/$/, ''), fileURLToPath(new URL('../bin', import.meta.url)))
+  assert.equal(path.at(-1), '/usr/bin')
+  // Central starts junie of the PATH with its own arguments. The shim gives each argument to the found Junie.
+  const shim = fileURLToPath(new URL('../bin/junie', import.meta.url))
+  assert.equal(execFileSync(process.execPath, [shim, '--mcp-location=/m', '--acp=true'], { encoding: 'utf8', env: launch.env }), '--mcp-location=/m|--acp=true|')
+  const missing = new CentralConfigurationService({ central: '/central', environment: { PATH: '/usr/bin' } })
+  missing.junie = async () => undefined
+  await assert.rejects(missing.childLaunch('junie'), { code: 'junieMissing' })
 })
 
 test('the model registry has Gemini 4 Neon of pi-ai on the Google route of Central, and the choice of the main agent offers it with xhigh', async t => {

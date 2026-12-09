@@ -25,7 +25,7 @@ import { replyText, STOPPED_KIND, STREAM_INTERVAL_MS, stoppedReplyText } from '.
 import { RunningAgents } from './RunningAgents.mjs'
 import { AgentStop } from './AgentStop.mjs'
 import { SessionArchive } from './SessionArchive.mjs'
-import { CACHE_RETENTION, CHILD_STEPS, environmentSetting, htmlOn, MegachatSettings, modelRef, notesOn, PROJECT_SETTINGS, SETTINGS, SettingsStore, suggestionMode } from './Settings.mjs'
+import { CACHE_RETENTION, CHILD_STEPS, environmentSetting, htmlOn, MegachatSettings, modelRef, notesOn, PROJECT_SETTINGS, RUN_AGENTS, SETTINGS, SettingsStore, suggestionMode } from './Settings.mjs'
 import { isNoteMessage, SessionNotes } from './SessionNotes.mjs'
 import { waitForState } from './waitForState.mjs'
 import { isSleeping, isWorkingDate, localDate, nextWorkdayStart, workdaySettings, zonedTime } from './Workday.mjs'
@@ -123,6 +123,7 @@ function settingsRules(values, onboarding, rules, notice, projects = [], offers 
     message('instructions.children', values['children.agent'], ...CHILD_STEPS.map(step => values[`children.${step}`])),
     message('instructions.claude', values['children.permissionMode'], values['children.claudeModel']),
     message('instructions.codex', values['children.codexModel']),
+    message('instructions.junie', values['children.junieModel']),
     message('instructions.projects', PROJECT_SETTINGS.join(', ')),
     ...(projects.length ? projects.map(([directory, text]) => message('instructions.project', directory, text)) : [message('instructions.projects.none')]),
     onboarding === 'pending' ? onboardingRules(values, rules) : message('instructions.settings'),
@@ -726,7 +727,7 @@ export class PiMegachatService {
           ...(terminalStates.has(run.status) && !run.reported ? { separateResult: true } : {}) }))
         // Each directory names the agent of a new task in it: a project value of children.agent wins over the global value.
         const workspaces = directoriesOf(state).map(item => ({ ...item, defaultAgent: this.settings.values(item.cwd)['children.agent'] }))
-        return result({ agents: ['claude', 'codex', 'pi'], defaultAgent: this.settings.values()['children.agent'], workspaces, runs,
+        return result({ agents: RUN_AGENTS, defaultAgent: this.settings.values()['children.agent'], workspaces, runs,
           hotSessions: hotSessionsOf(state, this.workdayClock.now()),
           ...(this.suggestions !== 'off' ? { initiative: { declines: state.initiative.declines, silenced: state.initiative.silenced, suggestion: state.initiative.suggestion } } : {}) })
       }),

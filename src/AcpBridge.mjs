@@ -18,7 +18,7 @@ export function taskTitle(prompt) {
 }
 
 /** The name of the agent of a run for the chat. A run without the field is from before the choice of the agent. */
-const agentName = agent => agent === 'codex' ? 'Codex' : agent === 'pi' ? 'Pi' : 'Claude'
+const agentName = agent => agent === 'codex' ? 'Codex' : agent === 'pi' ? 'Pi' : agent === 'junie' ? 'Junie' : 'Claude'
 
 /** The title of the task of [run]: its own title, else the title or the first prompt line of the first run of the task. */
 function runTitle(state, run) {

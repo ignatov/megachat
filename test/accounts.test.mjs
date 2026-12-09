@@ -8,7 +8,7 @@ import test from 'node:test'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { MemoryStorage } from '@earendil-works/pi-durable'
-import { checkAccounts } from '../src/AgentAccountCheck.mjs'
+import { accountAgents, checkAccounts } from '../src/AgentAccountCheck.mjs'
 import { MegachatError, message } from '../src/messages.mjs'
 import { PiMegachatService } from '../src/PiMegachatService.mjs'
 
@@ -18,7 +18,7 @@ const FAKE_AGENT = fileURLToPath(new URL('./fake-acp.mjs', import.meta.url))
 async function directories(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'megachat-accounts-')))
   t.after(() => rm(root, { force: true, recursive: true, maxRetries: 5 }))
-  for (const name of ['claude', 'codex', 'workspace']) await mkdir(join(root, name))
+  for (const name of ['claude', 'codex', 'junie', 'workspace']) await mkdir(join(root, name))
   return root
 }
 
@@ -66,6 +66,23 @@ test('the check reports an agent that does not start, a failed Central configura
   assert.ok(Date.now() - started < 3000)
   assert.deepEqual(accounts.map(account => [account.agent, account.status, account.problem]),
     [['claude', 'failed', message('accounts.timeout', 'Claude Code')], ['codex', 'failed', message('accounts.timeout', 'Codex')]])
+})
+
+test('the check takes Junie only when Megachat finds a Junie or children.agent selects it, and names a Junie that it does not find', { timeout: 20000 }, async t => {
+  const root = await directories(t)
+  const found = { junie: async () => '/opt/junie/junie' }
+  const absent = { junie: async () => undefined }
+  assert.deepEqual(await accountAgents(found), ['claude', 'codex', 'junie'])
+  assert.deepEqual(await accountAgents(absent), ['claude', 'codex'])
+  assert.deepEqual(await accountAgents(absent, true), ['claude', 'codex', 'junie'])
+  const configuration = { childLaunch: async agent => agent === 'junie' ? Promise.reject(new MegachatError('junieMissing')) : fake(root, agent) }
+  const { accounts } = await checkAccounts(configuration, { cwd: join(root, 'workspace'), agents: ['junie'] })
+  assert.deepEqual(accounts, [{ agent: 'junie', status: 'failed', login: 'unknown', problem: message('accounts.missing', 'Junie'),
+    fix: message('accounts.fix.missing.junie') }])
+  const started = await checkAccounts({ childLaunch: async agent => fake(root, agent) }, { cwd: join(root, 'workspace'), agents: ['junie'] })
+  assert.deepEqual(started.accounts, [{ agent: 'junie', status: 'started', login: 'unknown', note: message('accounts.started', 'Junie') }])
+  // A Junie session gets no options of Claude Code.
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'junie', 'session-request.json'), 'utf8')), { operation: 'new', claudeOptions: false })
 })
 
 test('the tool agents_accounts gives the result of the daemon check, and two calls share one check', { timeout: 20000 }, async t => {
