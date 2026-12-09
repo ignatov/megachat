@@ -953,7 +953,7 @@ export class PiMegachatService {
       .filter(run => !terminalStates.has(run.status) || !run.reported)
       .slice(-SUMMARY_TASK_LIMIT)
       .map(run => `- ${run.status}: ${runLabel(run)} (${run.agent ?? 'claude'}, ${run.cwd})`)
-    return { summary: tasks.length ? `${summary}\n\n## Child tasks in the daemon state\n${tasks.join('\n')}` : summary }
+    return { kind: 'summary', summary: tasks.length ? `${summary}\n\n## Child tasks in the daemon state\n${tasks.join('\n')}` : summary }
   }
 
   /**

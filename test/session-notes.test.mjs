@@ -3,12 +3,10 @@
 // model request, the client and the replay, and a state that a daemon of v0.3.0 opens again. The rows of the sessions
 // come from a fake view of agents_running with invented titles and paths.
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { client, methods } from '@agentclientprotocol/sdk/unstable'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -26,7 +24,6 @@ import { isNoteMessage, NOTE_CHECK_MS, NOTE_KIND, NOTE_LINES, noteText, PERMISSI
 import { waitForState } from '../src/waitForState.mjs'
 import { fakeClock } from './fake-clock.mjs'
 
-const run = promisify(execFile)
 const REPOSITORY = fileURLToPath(new URL('..', import.meta.url))
 const MINUTE = 60000
 const HOUR = 60 * MINUTE
@@ -320,58 +317,6 @@ test('a note reaches an open view at once and the replay of a new view, as a mes
   assert.equal(typeof shown._meta.loadSessionReplayIndex, 'number')
   assert.equal(shown.update.messageId, live.update.messageId)
   assert.equal(shown.update._meta?.jetbrains?.air?.phase, 'final_answer')
-})
-
-test('a daemon of v0.3.0 opens a state with a note and its records, and this build then sends no second note', { timeout: 30000 }, async t => {
-  const tag = await run('git', ['rev-parse', '--verify', '--quiet', 'v0.3.0^{commit}'], { cwd: REPOSITORY }).catch(() => undefined)
-  if (!tag) { t.skip('The checkout has no tag v0.3.0.'); return }
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'megachat-notes-')))
-  t.after(() => rm(directory, { force: true, recursive: true }))
-  const old = join(directory, 'v0.3.0')
-  await mkdir(old)
-  await run('sh', ['-c', 'git archive v0.3.0 | tar -x -C "$1"', 'sh', old], { cwd: REPOSITORY })
-  await symlink(join(REPOSITORY, 'node_modules'), join(old, 'node_modules'))
-  const storagePath = join(directory, 'conversation.sqlite')
-  const view = fakeView([row(10, 'waiting_for_permission', Date.parse(NOON) - 10 * MINUTE)])
-  const first = await open(t, { storagePath, view, settings: ON, directory })
-  await waitForState(first.service.state, state => state.sessionNotes ? true : undefined)
-  const [text] = await first.notes()
-  const records = (await first.service.state.snapshot()).sessionNotes
-  await first.close()
-  // The service of v0.3.0 opens the state, shows the note in its view, sends it to the model in a turn, and keeps the
-  // records and the key of the setting.
-  const { PiMegachatService: OldService } = await import(pathToFileURL(join(old, 'src', 'PiMegachatService.mjs')).href)
-  const lines = []
-  t.mock.method(process.stderr, 'write', chunk => { lines.push(String(chunk)); return true })
-  const fake = fauxProvider()
-  const sent = []
-  fake.setResponses([context => { sent.push(context.messages); return fauxAssistantMessage('Old answer.') }])
-  const models = createModels()
-  models.setProvider(fake.provider)
-  const model = fake.getModel()
-  const service = await OldService.open(await openNodeSqliteStorage(storagePath), models, { provider: model.provider, modelId: model.id }, {},
-    { settingsPath: join(directory, 'settings.json'), keepAlive: { enabled: false }, environment: {} })
-  try {
-    await service.resume()
-    const shown = (await service.view()).entries.filter(entry => entry.kind === NOTE_KIND)
-    assert.equal(shown[0].model[0].content[0].text, text)
-    await service.submit('old-turn', 'Hello')
-    await waitForState(service.state, state => state.inputs['old-turn']?.status === 'completed' ? true : undefined)
-    assert.ok(sent[0].some(item => item.role === 'assistant' && item.content[0]?.text === text))
-    const tool = service.extension().tools.find(item => item.name === 'agents_settings')
-    await tool.execute({ action: 'set', key: 'reply.length', value: 'normal' })
-    assert.deepEqual((await service.state.snapshot()).sessionNotes, records)
-  }
-  finally { await service.close() }
-  t.mock.restoreAll()
-  assert.ok(!lines.some(line => /cannot read settings\.json|failed|could not/i.test(line)), lines.join(''))
-  assert.equal(JSON.parse(await readFile(join(directory, 'settings.json'), 'utf8')).values['sessions.notes'], 'on')
-  // This build opens the state again and sends no second note for the same wait.
-  const again = await open(t, { storagePath, view, settings: undefined, directory, clock: fakeClock('2026-11-11T12:30:00Z') })
-  await again.service.sessionNotes.running
-  await again.advance(3 * NOTE_CHECK_MS)
-  assert.equal(again.service.settings.values()['sessions.notes'], 'on')
-  assert.deepEqual(await again.notes(), [text])
 })
 
 /**

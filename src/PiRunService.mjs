@@ -257,7 +257,7 @@ export class PiRunService {
       const content = [task, ...(added.length ? [steerBlock(added)] : [])].join('\n\n')
       // The commit can run this function again, so the transcript gets the prompt after the commit.
       work.prompt = { task, added }
-      const submissionId = await conversation.submit(tx, { type: 'input', content, requestId: `run:${run.id}` })
+      const submissionId = await conversation.admit(tx, { type: 'input', content, requestId: `run:${run.id}` })
       Object.assign(current, { status: 'dispatched', dispatched: true, submissionId, entryBaseline: baseline,
         // A continuation for a message of the user starts with the output of the run before it. A restart needs it again.
         ...(current.output ? { carriedOutput: current.output, carriedTruncated: current.truncated } : {}) })
@@ -370,7 +370,7 @@ export class PiRunService {
           if (!stored || stored.delivery !== 'pending' || current.generation !== generation || terminalStates.has(current.status)) return 'gone'
           let submissionId
           try {
-            submissionId = await conversation.submit(tx, { type: 'input', content: `${message('child.steer')}\n\n${item.text}`,
+            submissionId = await conversation.admit(tx, { type: 'input', content: `${message('child.steer')}\n\n${item.text}`,
               requestId: `steer:${item.requestId}`, whenBusy: 'steer', whenIdle: 'reject' })
           }
           catch (error) {

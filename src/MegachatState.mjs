@@ -176,7 +176,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
  */
 async function writeNote(state, tx, root, text, data, now) {
   if (!text || state.current || (await tx.doc(LiveDoc, root.id)).run !== undefined || (await tx.doc(InboxDoc, root.id)).items.length > 0) return false
-  await root.submit(tx, { type: 'write', requestId: `notes:${randomUUID()}`, entry: { kind: NOTE_KIND, data, model: [noteMessage(text, now)] } })
+  await root.admit(tx, { type: 'write', requestId: `notes:${randomUUID()}`, entry: { kind: NOTE_KIND, data, model: [noteMessage(text, now)] } })
   return true
 }
 
@@ -685,7 +685,7 @@ export class MegachatState {
       state.onboardingOffer ??= 'dropped'
       const mainRunId = randomUUID()
       // The root keeps each request ID forever. A dropped input must start a new turn, so each admission has its own ID.
-      const submissionId = await this.root.submit(tx, { type: 'input', content, requestId: `input:${mainRunId}` })
+      const submissionId = await this.root.admit(tx, { type: 'input', content, requestId: `input:${mainRunId}` })
       const input = { digest: hash, mainRunId, submissionId, status: 'running', admittedAt: Date.now() }
       state.inputs[requestId] = input
       state.current = { id: mainRunId, requestId, cancelling: false, kind: 'user' }
@@ -817,7 +817,7 @@ export class MegachatState {
       // A repeat is an input of its own, so it gets a request ID of its own.
       const requestId = `sessions:${digest(summary)}${repeated ? ':repeat' : ''}`
       const mainRunId = randomUUID()
-      const submissionId = await this.root.submit(tx, {
+      const submissionId = await this.root.admit(tx, {
         type: 'input', requestId, content: `${message(`event.sessions${this.eventSuffix}`)}\n${JSON.stringify(summary)}`,
         entry: { kind: 'air.megachat.event', data: { type: 'sessions', ...summary } },
       })
@@ -988,7 +988,7 @@ export class MegachatState {
       if (!notice) return true
       if (state.current || (await tx.doc(LiveDoc, this.root.id)).run !== undefined
         || (await tx.doc(InboxDoc, this.root.id)).items.length > 0) return false
-      await this.root.submit(tx, { type: 'write', requestId: `update:${randomUUID()}`,
+      await this.root.admit(tx, { type: 'write', requestId: `update:${randomUUID()}`,
         entry: { kind: NOTE_KIND, data: { type: 'update', from: notice.from, to: notice.to }, model: [noteMessage(updateNoteText(plain(notice)), Date.now())] } })
       state.update.notice = null
       return true
@@ -1008,7 +1008,7 @@ export class MegachatState {
       if (state.onboardingOffer !== null || !pending()) return true
       if (state.current || (await tx.doc(LiveDoc, this.root.id)).run !== undefined
         || (await tx.doc(InboxDoc, this.root.id)).items.length > 0) return false
-      await this.root.submit(tx, { type: 'write', requestId: `onboarding:${randomUUID()}`,
+      await this.root.admit(tx, { type: 'write', requestId: `onboarding:${randomUUID()}`,
         entry: { kind: NOTE_KIND, data: { type: 'onboarding' }, model: [noteMessage(message('onboarding.offer'), Date.now())] } })
       state.onboardingOffer = 'offered'
       return true
@@ -1027,7 +1027,7 @@ export class MegachatState {
       clearPromptSuggestion(state.initiative)
       const mainRunId = randomUUID()
       const requestId = `morning:${mainRunId}`
-      const submissionId = await this.root.submit(tx, {
+      const submissionId = await this.root.admit(tx, {
         type: 'input', requestId, content: `${morningPrompt(html)}\n${JSON.stringify(pending.data)}`,
         entry: { kind: 'air.megachat.event', data: { type: 'morning', date: pending.date } },
       })
@@ -1066,7 +1066,7 @@ export class MegachatState {
         ...(run.resumedBy ? { resumedBy: run.resumedBy } : {}), ...(run.resumeOf ? { resumeOf: run.resumeOf } : {}) }))
       const mainRunId = randomUUID()
       const requestId = `children:${mainRunId}`
-      const submissionId = await this.root.submit(tx, {
+      const submissionId = await this.root.admit(tx, {
         type: 'input', requestId,
         content: `${message(`event.children${this.eventSuffix}`)}\n${JSON.stringify(results)}`,
         entry: { kind: 'air.megachat.event', data: { type: 'children', results } },
@@ -1096,7 +1096,7 @@ export class MegachatState {
       if (state.current.cancelling) status = 'cancelled'
       // The model gets the stopped turn as a reply that the user stopped. The write lands before the next turn can start.
       if (status === 'cancelled' && stopped) {
-        await this.root.submit(tx, { type: 'write', requestId: `stopped:${mainRunId}`,
+        await this.root.admit(tx, { type: 'write', requestId: `stopped:${mainRunId}`,
           entry: { kind: STOPPED_KIND, data: { type: 'stopped' }, model: [noteMessage(stopped, Date.now())] } })
       }
       input.status = status
