@@ -71,6 +71,20 @@ const optionValues = (configOptions, id) => {
     .filter(item => typeof item?.value === 'string')
 }
 
+/**
+ * True when a Junie session allows the effort [effort] for its model. The value of the option `model` of the model is
+ * [model], else the current value of the option. Junie gives the efforts of each model in
+ * `_meta.jetbrains.air.reasoningEfforts.values` of the value of the model. Without that list, the values of the
+ * option `effort` apply. A session without the option `effort` allows no effort.
+ */
+export function junieEffortAllowed(configOptions, effort, model) {
+  const efforts = optionValues(configOptions, 'effort').map(item => item.value)
+  if (!efforts.length) return false
+  const current = model ?? configOptions.find(item => item?.id === 'model')?.currentValue
+  const levels = optionValues(configOptions, 'model').find(item => item.value === current)?._meta?.jetbrains?.air?.reasoningEfforts?.values
+  return (Array.isArray(levels) ? levels : efforts).includes(effort) && efforts.includes(effort)
+}
+
 /** The extension request of the Claude and Codex adapters that adds a message to the turn that runs. */
 const STEER_METHOD = '_session/steering'
 /** The limit of the error output of a child agent, in MB. Above it, Megachat stops the run. */
@@ -282,6 +296,8 @@ export class AcpRunService {
       // The model setting of the agent. `inherit` gives no model, so the configuration of the agent decides.
       const modelKey = MODEL_SETTINGS[agent]
       const model = modelKey && (values[modelKey] ?? 'inherit') !== 'inherit' ? values[modelKey] : undefined
+      // The effort of a Junie child. `inherit` gives no effort request, so the recommended effort of the model applies.
+      const effort = agent === 'junie' && (values['children.junieEffort'] ?? 'inherit') !== 'inherit' ? values['children.junieEffort'] : undefined
       const configured = await this.configuration.childLaunch(agent)
       const launch = { ...configured, ...Object.fromEntries(Object.entries(this.launch).filter(([, value]) => value !== undefined)) }
       if (agent === 'claude') await refuseSettingsBaseUrl(run.cwd, launch.env?.ANTHROPIC_BASE_URL, this.resolveSettings)
@@ -376,6 +392,7 @@ export class AcpRunService {
       // The answer to `session/new` or `session/load`. Its `configOptions` give the model values of a Junie session.
       let opened
       if (run.providerSessionId) {
+        requireCondition(initialized.agentCapabilities?.loadSession, 'agentLoad')
         request = methods.agent.session.load
         opened = await ctx.request(methods.agent.session.load, { ...params, sessionId: run.providerSessionId })
         sessionId = run.providerSessionId
@@ -391,6 +408,9 @@ export class AcpRunService {
       const refused = (code, ...values) => error => {
         throw Number.isInteger(error?.code) ? Object.assign(new MegachatError(code, ...values), { cause: error }) : error
       }
+      // The options of a Junie session after the model request, and the value of its model that Megachat sent.
+      let junieOptions = opened?.configOptions ?? []
+      let junieModel
       if (model) {
         // The adapter switches a session to `model` of the settings of Claude Code, also of `~/.claude/settings.json`,
         // after the start with the model of the options, and a load continues with the model of the transcript. With
@@ -402,8 +422,22 @@ export class AcpRunService {
         const value = agent === 'junie' ? junieModelValue(opened?.configOptions, model) : modelRef(model).modelId
         if (value === undefined) throw new MegachatError('childJunieModel', model)
         request = methods.agent.session.setConfigOption
-        await ctx.request(methods.agent.session.setConfigOption, { sessionId, configId: 'model', value })
+        const changed = await ctx.request(methods.agent.session.setConfigOption, { sessionId, configId: 'model', value })
           .catch(refused({ codex: 'childCodexModel', junie: 'childJunieModel' }[agent] ?? 'childModel', model))
+        junieModel = value
+        if (Array.isArray(changed?.configOptions) && changed.configOptions.length) junieOptions = changed.configOptions
+      }
+      // A change of the model resets the effort of a Junie session to the recommended effort of the model, also in a
+      // load. So the effort of the setting goes in its own request after the model and before the prompt, also in a
+      // follow-up and a continuation. Junie gives the efforts of each model, and an effort that the model does not allow
+      // fails the run before its prompt.
+      if (effort) {
+        // The message names the model ID of the setting, else the current model of the session.
+        const named = model ?? junieOptions.find?.(item => item?.id === 'model')?.currentValue ?? 'inherit'
+        if (!junieEffortAllowed(junieOptions, effort, junieModel)) throw new MegachatError('childJunieEffort', effort, named)
+        request = methods.agent.session.setConfigOption
+        await ctx.request(methods.agent.session.setConfigOption, { sessionId, configId: 'effort', value: effort })
+          .catch(refused('childJunieEffort', effort, named))
       }
       // The adapter takes the start mode from `permissions.defaultMode` of each settings file of Claude Code, also of the
       // files of the user, whatever `settingSources` says, and a load continues in the mode of the transcript. It ignores

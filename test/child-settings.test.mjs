@@ -424,7 +424,7 @@ test('a Junie child gets the value of the model option of Junie that holds the m
   assert.deepEqual([service.settings.entry('children.junieModel').value, service.settings.entry('children.junieModel').source],
     ['gemini-4-neon', 'default'])
   const section = async () => (await service.root.agent(BACKGROUND_CONTEXT)).sections.find(item => item.key === 'settings').render()
-  assert.ok((await section()).includes(message('instructions.junie', 'gemini-4-neon')))
+  assert.ok((await section()).includes(message('instructions.junie', 'gemini-4-neon', 'inherit')))
   let state = await turn('first', call('agents_spawn', { cwd, prompt: 'first task' }), fauxAssistantMessage('Started.'))
   const [first] = Object.values(state.runs)
   assert.deepEqual([first.agent, first.status, first.serviceSession], ['junie', 'completed', false])
@@ -456,5 +456,69 @@ test('a Junie model that Junie does not list fails the run before the prompt, wi
   assert.equal(runs[0].error, message('error.childJunieModel', 'gemini-9-xenon'))
   // No value of the option holds the model, so Megachat sends no model request and no prompt.
   assert.deepEqual(await configs(), [])
+  await assert.rejects(prompts(), { code: 'ENOENT' })
+})
+
+// The efforts of the models of a Junie session through Central, as Junie 4231.4 gives them on 2026-12-09. The first
+// effort is the recommended effort, so a change of the model resets the effort to it.
+const JUNIE_EFFORTS = JSON.stringify({
+  'mix.normal': ['low', 'medium', 'high'],
+  'v1:13:proxy:central:gemini-4-neon': ['medium', 'low', 'high', 'xhigh'],
+  'v1:13:proxy:central:claude-opus-5-5': ['medium', 'low', 'high', 'xhigh', 'max'],
+})
+
+test('a Junie child gets the effort of children.junieEffort after its model, also in a follow-up, and inherit sends no effort', { timeout: 30000 }, async t => {
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:claude-opus-5-5,v1:13:proxy:central:gemini-4-neon',
+    FAKE_ACP_EFFORTS: JUNIE_EFFORTS }
+  const { service, cwd, turn, configs } = await fixture(t, { 'children.agent': 'junie', 'children.junieEffort': 'xhigh' },
+    { childLaunch: async () => ({ env }) })
+  const section = async () => (await service.root.agent(BACKGROUND_CONTEXT)).sections.find(item => item.key === 'settings').render()
+  assert.ok((await section()).includes(message('instructions.junie', 'gemini-4-neon', 'xhigh')))
+  let state = await turn('first', call('agents_spawn', { cwd, prompt: 'first task' }), fauxAssistantMessage('Started.'))
+  const [first] = Object.values(state.runs)
+  assert.equal(first.status, 'completed')
+  // A follow-up loads its session. The model request resets the effort, so the effort request comes again after it.
+  state = await turn('second', call('agents_send', { childSessionId: first.childSessionId, cwd, prompt: 'follow-up' }), fauxAssistantMessage('Sent.'))
+  assert.deepEqual(Object.values(state.runs).map(run => run.status), ['completed', 'completed'])
+  assert.equal(JSON.parse(await readFile(join(cwd, 'session-request.json'), 'utf8')).operation, 'load')
+  // With the model inherit, the effort applies to the current model of the session.
+  await turn('third', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'inherit' }),
+    call('agents_settings', { action: 'set', key: 'children.junieEffort', value: 'high' }),
+    call('agents_spawn', { cwd, prompt: 'third task' }), fauxAssistantMessage('Started.'))
+  // inherit sends no effort request, so the recommended effort of the model applies.
+  await turn('fourth', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'gemini-4-neon' }),
+    call('agents_settings', { action: 'set', key: 'children.junieEffort', value: 'inherit' }),
+    call('agents_spawn', { cwd, prompt: 'fourth task' }), fauxAssistantMessage('Started.'))
+  // The setting does not change a Claude child.
+  await turn('claude', call('agents_settings', { action: 'set', key: 'children.junieEffort', value: 'max' }),
+    call('agents_spawn', { cwd, agent: 'claude', prompt: 'claude task' }), fauxAssistantMessage('Started.'))
+  assert.deepEqual(Object.values((await service.state.snapshot()).runs).map(run => run.status), Array(5).fill('completed'))
+  assert.deepEqual(await configs(), [
+    'model=v1:13:proxy:central:gemini-4-neon before the prompt', 'effort=xhigh before the prompt',
+    'model=v1:13:proxy:central:gemini-4-neon before the prompt', 'effort=xhigh before the prompt',
+    'effort=high before the prompt',
+    'model=v1:13:proxy:central:gemini-4-neon before the prompt'])
+})
+
+test('a Junie effort that the model does not allow fails the run before the prompt, with no continuation', { timeout: 20000 }, async t => {
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:gemini-4-neon,v1:13:proxy:central:gemini-4-argon',
+    FAKE_ACP_EFFORTS: JUNIE_EFFORTS }
+  const { cwd, turn, prompts, configs } = await fixture(t, { 'children.agent': 'junie', 'children.junieEffort': 'max' },
+    { childLaunch: async () => ({ env }) })
+  t.mock.method(process.stderr, 'write', () => true)
+  let state = await turn('first', call('agents_spawn', { cwd, prompt: 'first task' }), fauxAssistantMessage('Started.'))
+  let runs = Object.values(state.runs)
+  assert.deepEqual([runs.length, runs[0].status, runs[0].autoResume], [1, 'interrupted', false])
+  // Junie gives the efforts of Gemini 4 Neon, and max is not one of them, so Megachat sends no effort request.
+  assert.equal(runs[0].error, message('error.childJunieEffort', 'max', 'gemini-4-neon'))
+  assert.deepEqual(await configs(), ['model=v1:13:proxy:central:gemini-4-neon before the prompt'])
+  // Junie gives no efforts of Gemini 4 Argon. The values of the option effort hold xhigh, so Megachat sends it, and the
+  // refusal of Junie fails the run before the prompt too.
+  state = await turn('second', call('agents_settings', { action: 'set', key: 'children.junieModel', value: 'gemini-4-argon' }),
+    call('agents_settings', { action: 'set', key: 'children.junieEffort', value: 'xhigh' }),
+    call('agents_spawn', { cwd, prompt: 'second task' }), fauxAssistantMessage('Started.'))
+  runs = Object.values(state.runs)
+  assert.deepEqual([runs[1].status, runs[1].autoResume, runs[1].error], ['interrupted', false, message('error.childJunieEffort', 'xhigh', 'gemini-4-argon')])
+  assert.deepEqual((await configs()).slice(1), ['model=v1:13:proxy:central:gemini-4-argon before the prompt', 'effort=xhigh before the prompt'])
   await assert.rejects(prompts(), { code: 'ENOENT' })
 })

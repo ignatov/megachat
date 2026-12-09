@@ -31,14 +31,25 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const startFailure = process.env.FAKE_ACP_NEW
 // FAKE_ACP_MODEL_OPTIONS lists the values of the option `model` of a session, as Junie gives them in its answer to
 // session/new and session/load: the first value in a group of its own, the other values in a second group.
+// FAKE_ACP_EFFORTS is a JSON object that gives the efforts of each model value, as Junie gives them in
+// `_meta.jetbrains.air.reasoningEfforts`, and its first effort is the recommended effort. With it, the session has the
+// option `effort`, a change of the model resets the effort to the recommended effort, and an effort that the current
+// model does not allow is refused, as Junie does.
+const efforts = process.env.FAKE_ACP_EFFORTS ? JSON.parse(process.env.FAKE_ACP_EFFORTS) : undefined
+const optionState = {}
 const configOptions = () => {
   const values = process.env.FAKE_ACP_MODEL_OPTIONS?.split(',')
   if (!values) return {}
-  const entry = value => ({ value, name: value })
+  optionState.model ??= values[0]
+  optionState.effort ??= efforts?.[optionState.model]?.[0] ?? 'low'
+  const entry = value => ({ value, name: value,
+    ...(efforts?.[value] ? { _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: efforts[value], recommended: efforts[value][0] } } } } } : {}) })
   const group = (name, items) => ({ group: name, name, options: items.map(entry) })
   return { configOptions: [{ type: 'select', id: 'mode', name: 'Mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] },
-    { type: 'select', id: 'model', name: 'Model', category: 'model', currentValue: values[0],
-      options: [group('default', values.slice(0, 1)), group('central', values.slice(1))] }] }
+    { type: 'select', id: 'model', name: 'Model', category: 'model', currentValue: optionState.model,
+      options: [group('default', values.slice(0, 1)), group('central', values.slice(1))] },
+    ...(efforts ? [{ type: 'select', id: 'effort', name: 'Effort', category: 'thought_level', currentValue: optionState.effort,
+      options: ['none', 'low', 'medium', 'high', 'xhigh', 'max'].map(value => ({ value, name: value })) }] : [])] }
 }
 agent({ name: 'fake-claude' })
   .onRequest(methods.agent.initialize, async () => {
@@ -115,7 +126,17 @@ agent({ name: 'fake-claude' })
     await appendFile(join(process.cwd(), 'configs'), `${ctx.params.configId}=${ctx.params.value} ${prompted ? 'after' : 'before'} the prompt\n`)
     if (ctx.params.configId === 'model' && process.env.FAKE_ACP_MODELS && !process.env.FAKE_ACP_MODELS.split(',').includes(ctx.params.value))
       throw RequestError.invalidParams(undefined, `Invalid value for config option model: ${ctx.params.value}`)
-    return { configOptions: [] }
+    if (!efforts) return { configOptions: [] }
+    if (ctx.params.configId === 'model') {
+      optionState.model = ctx.params.value
+      optionState.effort = efforts[ctx.params.value]?.[0] ?? 'low'
+    }
+    if (ctx.params.configId === 'effort') {
+      if (!(efforts[optionState.model] ?? []).includes(ctx.params.value))
+        throw RequestError.invalidParams(undefined, `Invalid value for config option effort: ${ctx.params.value}`)
+      optionState.effort = ctx.params.value
+    }
+    return configOptions()
   })
   .onNotification(methods.agent.session.cancel, () => { cancelled = true; cancel?.() })
   .onRequest(methods.agent.session.prompt, async ctx => {
