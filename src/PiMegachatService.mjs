@@ -123,7 +123,7 @@ function settingsRules(values, onboarding, rules, notice, projects = [], offers 
     message('instructions.children', values['children.agent'], ...CHILD_STEPS.map(step => values[`children.${step}`])),
     message('instructions.claude', values['children.permissionMode'], values['children.claudeModel']),
     message('instructions.codex', values['children.codexModel']),
-    message('instructions.junie', values['children.junieModel']),
+    message('instructions.junie', values['children.junieModel'], values['children.junieEffort']),
     message('instructions.projects', PROJECT_SETTINGS.join(', ')),
     ...(projects.length ? projects.map(([directory, text]) => message('instructions.project', directory, text)) : [message('instructions.projects.none')]),
     onboarding === 'pending' ? onboardingRules(values, rules) : message('instructions.settings'),

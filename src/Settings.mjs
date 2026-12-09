@@ -50,6 +50,11 @@ export const GEMINI_NEON_MODEL = `${GEMINI_PROVIDER}/gemini-4-neon`
  * model option `model` has a value such as `v1:13:proxy:central:gemini-4-neon` through Central.
  */
 export const DEFAULT_JUNIE_MODEL = 'gemini-4-neon'
+/**
+ * The values of `children.junieEffort`: `inherit`, or a value of the option `effort` of a Junie session. Junie resets
+ * the effort to the recommended level of a model when the model changes, so `inherit` gives that level.
+ */
+export const JUNIE_EFFORTS = ['inherit', 'low', 'medium', 'high', 'xhigh', 'max']
 /** The cache retention of pi-ai for each value of `cache.ttl`. */
 export const CACHE_RETENTION = { '1h': 'long', '5m': 'short' }
 export const ONBOARDING_STATES = ['pending', 'done', 'skipped']
@@ -286,6 +291,8 @@ export const SETTINGS = [
     allowed: () => ({ values: ['inherit'], other: message('settings.codexModel.other') }) },
   { key: 'children.junieModel', default: DEFAULT_JUNIE_MODEL, applies: 'nextChild', project: true, validate: junieModel,
     allowed: () => ({ values: [DEFAULT_JUNIE_MODEL, 'inherit'], other: message('settings.junieModel.other') }) },
+  { key: 'children.junieEffort', default: 'inherit', applies: 'nextChild', project: true, validate: choice(JUNIE_EFFORTS),
+    allowed: () => ({ values: JUNIE_EFFORTS }) },
   { key: 'children.permissionMode', default: 'inherit', applies: 'nextChild', project: true, validate: choice(Object.keys(CLAUDE_PERMISSION_MODES)),
     allowed: () => ({ values: Object.keys(CLAUDE_PERMISSION_MODES) }) },
   { key: 'children.commit', default: 'allow', applies: 'nextChild', project: true, validate: choice(CHILD_PERMISSIONS), allowed: () => ({ values: CHILD_PERMISSIONS }) },

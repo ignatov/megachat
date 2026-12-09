@@ -118,7 +118,7 @@ test('the registry gives the environment, then the stored setting, then the defa
     'workday.enabled': false, 'workday.start': '09:00', 'workday.end': '19:00', 'workday.days': ['mon', 'tue', 'wed', 'thu', 'fri'],
     'workday.timezone': 'auto', 'workday.idleMinutes': 30, 'report.morning': false, 'update.auto': true, 'reply.suggestions': 'ghost', 'reply.language': 'auto', 'reply.length': 'short',
     'reply.quoteRequest': false, 'chat.html': 'auto',
-    'children.agent': 'claude', 'children.parallel': 3, 'children.piModel': 'anthropic/claude-haiku-5-5', 'children.claudeModel': 'inherit', 'children.codexModel': 'inherit', 'children.junieModel': 'gemini-4-neon', 'children.permissionMode': 'inherit', 'children.commit': 'allow', 'children.push': 'ask', 'children.daemonRestart': 'ask',
+    'children.agent': 'claude', 'children.parallel': 3, 'children.piModel': 'anthropic/claude-haiku-5-5', 'children.claudeModel': 'inherit', 'children.codexModel': 'inherit', 'children.junieModel': 'gemini-4-neon', 'children.junieEffort': 'inherit', 'children.permissionMode': 'inherit', 'children.commit': 'allow', 'children.push': 'ask', 'children.daemonRestart': 'ask',
     'children.timeoutMinutes': 240, 'children.showInProject': true,
     'projects.newRoot': '~/src', 'budget.dailyUsd': 0, 'memory.characters': 4000, 'memory.reflection': true, 'sessions.index': 'on', 'sessions.days': 180, 'sessions.notes': 'off',
     'cloud.sessions': 'off',
@@ -181,6 +181,8 @@ test('each setting accepts its allowed values and refuses each other value', asy
     // A model ID of Junie needs no model of the registry and has no provider. A preset of Junie is a value too.
     'children.junieModel': [['inherit', 'inherit'], [' gemini-4-neon ', 'gemini-4-neon'], ['claude-opus-5-5', 'claude-opus-5-5'],
       ['mix.hard', 'mix.hard']],
+    // An effort of Junie: Junie checks it for the model of the child.
+    'children.junieEffort': [['inherit', 'inherit'], [' xhigh ', 'xhigh'], ['low', 'low'], ['max', 'max']],
     'children.commit': [['deny', 'deny'], ['ask', 'ask']],
     'children.push': [['allow', 'allow']],
     'children.daemonRestart': [['deny', 'deny']],
@@ -230,6 +232,7 @@ test('each setting accepts its allowed values and refuses each other value', asy
     // A model ID of Junie has no provider, no space and no colon: Megachat finds the value of the option of Junie.
     'children.junieModel': ['Inherit', '', 7, 'google-vertex/gemini-4-neon', 'gemini 4', '-neon', 'v1:13:proxy:central:gemini-4-neon',
       'a'.repeat(101)],
+    'children.junieEffort': ['Inherit', 'XHIGH', 'none', 'minimal', 'exhigh', '', 7],
     'children.commit': ['yes', true],
     'children.push': ['never'],
     'children.daemonRestart': ['', 1],
