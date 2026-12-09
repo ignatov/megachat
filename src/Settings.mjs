@@ -39,6 +39,12 @@ export const DEFAULT_PI_MODEL = 'anthropic/claude-haiku-5-5'
  * Claude Code wins over it, and only without such a model does it apply. Claude Code gets the model ID without the provider.
  */
 export const DEFAULT_CLAUDE_MODEL = 'anthropic/claude-sonnet-5-5'
+/**
+ * The provider of the Gemini models in the model registry: the Google route of Central (see `GEMINI_MODELS` of
+ * `CentralConfigurationService.mjs`). `coordinator.model` can name its model Gemini 4 Neon.
+ */
+export const GEMINI_PROVIDER = 'google-vertex'
+export const GEMINI_NEON_MODEL = `${GEMINI_PROVIDER}/gemini-4-neon`
 /** The cache retention of pi-ai for each value of `cache.ttl`. */
 export const CACHE_RETENTION = { '1h': 'long', '5m': 'short' }
 export const ONBOARDING_STATES = ['pending', 'done', 'skipped']
@@ -169,6 +175,8 @@ const thinkingLevels = model => model?.reasoning ? getSupportedThinkingLevels(mo
  * without a date suffix, such as `claude-opus-4-5-20251101`. The main agent stays strong, so Haiku is not in the list.
  */
 const PICKER_MODEL = /^claude-(?:fable|opus|sonnet)-.*(?<!-\d{8})$/
+/** True for a model of the choice of the main agent: [PICKER_MODEL], or a Gemini model of the route of Central. */
+const pickerModel = item => item.provider === 'anthropic' && PICKER_MODEL.test(item.id) || item.provider === GEMINI_PROVIDER
 
 /**
  * The settings of Megachat. Each item is the one place that defines a setting:
@@ -528,7 +536,7 @@ export class MegachatSettings {
   mainAgent() {
     const context = this.context()
     const model = this.entry('coordinator.model', context).value
-    const models = context.models?.getModels?.().filter(item => item.provider === 'anthropic' && PICKER_MODEL.test(item.id))
+    const models = context.models?.getModels?.().filter(pickerModel)
       .map(item => ({ value: `${item.provider}/${item.id}`, name: item.name })) ?? []
     if (!models.some(item => item.value === model)) models.unshift({ value: model, name: context.model?.name ?? model })
     return { model: { value: model, options: models },
