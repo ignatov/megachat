@@ -2,7 +2,7 @@
 
 Megachat is one durable chat for a user on a machine. It is an ACP agent for JetBrains Air.
 Each project window and each JetBrains product of the user opens the same conversation.
-The main agent delegates file and command work to Claude Code and Codex, and lists that work as background tasks.
+The main agent delegates file and command work to Claude Code, Codex and Junie, and lists that work as background tasks.
 A daemon keeps the conversation and the work when the IDE closes.
 All model traffic goes through JetBrains Central.
 
@@ -141,6 +141,10 @@ The machine needs:
   Else they use the Codex that npm installed with Megachat. `central run codex` gives Codex the route of Central, so
   `central add codex` is not necessary. Without it, Central puts the route in the command line of Codex, where each
   local user can read the key of Central, and a Codex child runs without the plugin of Central.
+- Optional: Junie, for a Junie child. Install Junie in Air or in a JetBrains IDE from the ACP registry, or put `junie`
+  on the `PATH`, or set `MEGACHAT_JUNIE` to the path of a Junie executable. Megachat takes `MEGACHAT_JUNIE`, else the
+  `junie` of the `PATH`, else the newest Junie in `~/Library/Caches/JetBrains/*/acp-agents/junie/<version>/`. A Junie
+  child runs as `central run junie -- --acp=true`, so Junie gets the route of Central and needs no login of its own.
 - macOS. Nobody tested Megachat on another platform.
 
 ### The start, the update and the removal
@@ -414,7 +418,7 @@ runs, else at the end of the current turn. No setting needs a restart.
 
 | Setting | Default | Variable | Effect |
 |---|---|---|---|
-| `coordinator.model` | `anthropic/claude-opus-5-5` | | The model of the main agent. The agent lists the models of the registry with their prices. Air also sets it: see "Pick the model and the reasoning level in Air". |
+| `coordinator.model` | `anthropic/claude-opus-5-5` | | The model of the main agent. The agent lists the models of the registry with their prices. `google-vertex/gemini-4-neon` is Gemini 4 Neon through the Google route of Central: see "Gemini 4 Neon". Air also sets it: see "Pick the model and the reasoning level in Air". |
 | `coordinator.thinking` | `low` | | The reasoning level of the main agent and of a keep-alive request. Air also sets it. |
 | `keepAlive.enabled` | `true` | `MEGACHAT_KEEPALIVE` | The keep-alive requests and the summary of an idle conversation. |
 | `keepAlive.hours` | `6` | `MEGACHAT_KEEPALIVE_HOURS` | The time after the last turn in which keep-alive requests go out, 0 to 168 hours. |
@@ -433,11 +437,13 @@ runs, else at the end of the current turn. No setting needs a restart.
 | `reply.length` | `short` | | The length of the answers: `short`, `normal` or `detailed`. |
 | `chat.html` | `auto` | | The main agent can show a chart, a dashboard or a table with colors as a page in the chat: it writes an `air-html` code fence, and Air draws it in place. `auto` gives the page rules to the main agent when the client is Air (`_meta.jetbrains.air.version` 1 or more, or the capability `htmlFence`). `on` always gives them. `off` never gives them. A child agent never gets them. With the rules on, the morning report is one page too. The rules are in `resources/air-html.md`, a short copy of the skill `air-html` of Air. |
 | `reply.quoteRequest` | `false` | | A report of a child result quotes your original request first. |
-| `children.agent` | `claude` | | The agent of a new task when you name no agent: `claude` or `codex`. A follow-up stays with the agent of its session. |
+| `children.agent` | `claude` | | The agent of a new task when you name no agent: `claude`, `codex` or `junie`. A follow-up stays with the agent of its session. |
 | `children.parallel` | `3` | | The count of the tasks that run at the same time, 1 to 8. Tasks in one checkout run one after the other. See below. |
 | `children.piModel` | `anthropic/claude-haiku-5-5` | | The model of a pi child. When the model registry does not know it, a pi child uses the model of the main agent. |
 | `children.claudeModel` | `inherit` | | The model of a Claude child: `inherit` (the model of your settings of Claude Code, else `anthropic/claude-sonnet-5-5`), or a model of Claude Code as `anthropic/<model ID>`. See below. |
 | `children.codexModel` | `inherit` | | The model of a Codex child: `inherit` (the model of your configuration of Codex, else the default model of Codex), or a model of Codex as `openai/<model ID>`. See below. |
+| `children.junieModel` | `gemini-4-neon` | | The model of a Junie child: a model ID of Junie, such as `gemini-4-neon` (Gemini 4 Neon), `claude-opus-5-5` or the preset `mix.hard`, or `inherit` (the settings of Junie decide). See "The Junie child". |
+| `children.junieEffort` | `inherit` | | The effort of a Junie child: `low`, `medium`, `high`, `xhigh` or `max`, or `inherit` (the recommended effort of the model, `medium` for Gemini 4 Neon). Gemini 4 Neon allows `low` to `xhigh`. See "The Junie child". |
 | `children.permissionMode` | `inherit` | | The permission mode of a Claude child: `inherit` (the settings of Claude Code decide), `ask`, `allowEdits` or `auto`. It does not change a Codex child or a pi child. See below. |
 | `children.commit` | `allow` | | Whether a child may make a git commit: `allow`, `ask` or `deny`. |
 | `children.push` | `ask` | | Whether a child may push: `allow`, `ask` or `deny`. |
@@ -460,7 +466,7 @@ says that you approved it. Else it says in its result that the step is necessary
 next child, also in the turn that made it.
 
 A setting of one child run can have a value for one project: `children.agent`, `children.piModel`,
-`children.claudeModel`, `children.codexModel`, `children.permissionMode`, `children.commit`, `children.push`,
+`children.claudeModel`, `children.codexModel`, `children.junieModel`, `children.junieEffort`, `children.permissionMode`, `children.commit`, `children.push`,
 `children.daemonRestart`, `children.timeoutMinutes` and `children.showInProject`. Say for example "in this project, children do not push". The main agent then stores the value for the directory of the
 project, and the global value stays. A child gets the value of the nearest project directory that is its directory or
 holds it, else the global value. A symbolic link to a project is that project. The daemon reads the value at each
@@ -543,6 +549,36 @@ continuation, so it wins over your configuration. The child keeps its reasoning 
 the model list of Codex does not hold the model, the task fails before it starts. Megachat 0.3.0 opens a
 `settings.json` with the key, ignores it and keeps it.
 
+### The Junie child
+
+A Junie child runs Junie in its ACP mode through Central: `central run junie -- --acp=true`. Central gives Junie its
+route in `JUNIE_PROXY_CONFIG`, and the shim `bin/junie` starts the Junie that Megachat found (see the requirements).
+The child gets no `ANTHROPIC_*`, `CLAUDE_*` or `CLAUDECODE` variable. Junie keeps its own option `brave_mode`, and
+`children.permissionMode` does not change it. A message of `agents_steer` goes to Junie through
+`_session/steering`, and a follow-up loads the session of Junie.
+
+`children.junieModel` holds a model ID of Junie, without a provider. The default is `gemini-4-neon`. After the start of
+each Junie child, also of a follow-up, Megachat finds the value of the option `model` of the session that holds the ID,
+such as `v1:13:proxy:central:gemini-4-neon`, and sends it. When Junie does not list the model, the task fails before
+it starts. `inherit` sends no model.
+
+A change of the model resets the effort of Junie to the recommended effort of the model, `medium` for Gemini 4 Neon.
+So `children.junieEffort` goes to the option `effort` of the session after the model, also in a follow-up. Junie gives
+the efforts of each model: Gemini 4 Neon allows `low`, `medium`, `high` and `xhigh`. When the model does not allow the
+effort, the task fails before it starts. `inherit`, the default, sends no effort.
+
+Megachat cannot search or read a Junie session: `agents_sessions` and `agents_session_history` know no Junie session,
+so `agents_resume` cannot continue a Junie session that Megachat did not start. A Junie child session gets no service
+record of Air, and its row does not open the session in Air. `agents_running` and `agents_archive` do not know Junie.
+
+### Gemini 4 Neon
+
+`coordinator.model` and `children.piModel` can be `google-vertex/gemini-4-neon`. The model chooser of Air offers it
+too. Megachat sends its requests to the route `google-vertex` of `central run pi`, with the key of that route. The
+definition of the model comes from the model registry of pi-ai, with its prices and the reasoning levels `low`,
+`medium`, `high` and `xhigh`. The level `xhigh` goes to Vertex as `thinkingLevel: XHIGH`. The log of the daemon gets no line for a failed request of
+Gemini.
+
 In the setup, the main agent looks for git repositories in `~/src`, in `~/IdeaProjects` and in the roots of
 `MEGACHAT_PROJECT_ROOTS`, two levels deep, and offers the ones that are not listed yet, at most 200, the newest first.
 The scan follows no symbolic link and reads no file. You choose the repositories, and the agent adds them to the known
@@ -560,6 +596,7 @@ accounts of Claude and Codex pay for them. When the count passes `budget.dailyUs
 
 At the end of the setup, the main agent checks the accounts with its tool `agents_accounts`. This is no question. The
 check starts Claude Code and Codex as a task starts them and opens a session without a prompt, so it spends no tokens.
+It checks Junie too when Megachat finds a Junie or `children.agent` is `junie`.
 The agent shows only the agents with a problem and what to fix, for example a missing login, and it says nothing about
 the check when each agent is ready. A session that opens does not prove that the provider accepts the login, or that
 Codex offers the model of `children.codexModel`: the first task shows that. Ask the agent to check the accounts again
@@ -603,7 +640,7 @@ yes.
 The prompt box of Air has a model chooser and a reasoning chooser for Megachat. They use the ACP `configOptions`
 (`session/set_config_option`), so Air needs no change.
 
-- The model chooser lists the Claude Fable, Opus and Sonnet models of the registry. The reasoning chooser lists the
+- The model chooser lists the Claude Fable, Opus and Sonnet models of the registry, and Gemini 4 Neon. The reasoning chooser lists the
   levels that the current model supports, such as `low`, `medium`, `high`, `xhigh` and `max` for Claude Opus 5.5.
 - A choice sets `coordinator.model` or `coordinator.thinking` in `settings.json`. The next turn uses it, and the choice
   stays after a restart. A turn that runs ends with its own model first. A new model breaks the prompt cache once.
