@@ -355,7 +355,7 @@ JetBrains product of the user shares it. `MEGACHAT_HOME` or the directory argume
 | `spend.json` | The cost of the model requests of the main agent on this day, for `budget.dailyUsd`. |
 | `memory.md` | The learned memory: the facts about you and the working notes that the main agent and the reflection saved, and the topics that it must not save again. You can edit it. The first write makes it. See [The learned memory](#the-learned-memory). |
 | `memory-versions/` | The newest 20 versions of `memory.md` before each write of Megachat, the newest 5 texts that an undo replaced, and the digest of the file after the last write. A forget deletes the versions. |
-| `sessions.sqlite` | The index of your past Claude Code, Codex and pi sessions. It exists only while the setting `sessions.index` is `on`. |
+| `sessions.sqlite` | The index of your past Claude Code, Codex, pi and Junie sessions. It exists only while the setting `sessions.index` is `on`. |
 | `session-archive.jsonl` | The cards of the archived sessions (see "Archive a session"), one JSON line for each step. The first archive makes the file. |
 | `daemon/connection.json` | The process ID, the port, the build and the token of the running daemon. Keep the token private. |
 | `daemon/daemon.log` | The log of a daemon that `start` started, with the mode 0600. For each child run, it holds a line for the start, a line for the end, and for an error a line with its class. For a failed child run, it also holds the answer of the agent and the end of its error output, without the known secrets. No line holds a prompt. |
@@ -567,8 +567,10 @@ So `children.junieEffort` goes to the option `effort` of the session after the m
 the efforts of each model: Gemini 4 Neon allows `low`, `medium`, `high` and `xhigh`. When the model does not allow the
 effort, the task fails before it starts. `inherit`, the default, sends no effort.
 
-Megachat cannot search or read a Junie session: `agents_sessions` and `agents_session_history` know no Junie session,
-so `agents_resume` cannot continue a Junie session that Megachat did not start. A Junie child session gets no service
+Megachat reads Junie sessions from `~/.junie/sessions` (or `$JUNIE_HOME/sessions`). `agents_sessions` and
+`agents_session_history` search and read Junie sessions live when `sessions.index` is off, and from the local index
+when `sessions.index` is on. `agents_resume` continues an existing Junie session with `session/load`, keeps the session
+in the session list, and applies `children.junieModel` and `children.junieEffort`. A Junie child session gets no service
 record of Air, and its row does not open the session in Air. `agents_running` and `agents_archive` do not know Junie.
 
 ### Gemini 4 Neon
@@ -1009,7 +1011,7 @@ PIDs and the outcome only. The tool works on macOS only.
 
 ## The index of past sessions
 
-With your consent, Megachat keeps an index of your past Claude Code, Codex and pi sessions. Then the main agent and
+With your consent, Megachat keeps an index of your past Claude Code, Codex, pi and Junie sessions. Then the main agent and
 the children find an earlier session at once, and they can read pi sessions. The same consent lets `agents_running`
 read the log of each agent session that runs on the machine: its metadata and its status, and its content only when
 you ask for it. The setting `sessions.index` is on by default, so the first pass starts at the first start of the
@@ -1018,11 +1020,12 @@ the logs of the agent sessions that run on this machine to show their status? Me
 only when you ask. Everything stays local." The answer off deletes the index and the table of the running sessions.
 Say "turn on the session index" or "turn off the session index" in the chat at any time. A `settings.json` of v0.6.3
 or older after its setup or after a skip keeps the index off, because that setup stored no answer off. Without your
-consent, Megachat reads no session file and keeps no index file. The search in Claude Code and Codex sessions then
+consent, Megachat reads no session file and keeps no index file. The search in Claude Code, Codex and Junie sessions then
 reads them live, as before.
 
 - **What is in it.** The sessions in `~/.claude/projects`, in `~/.codex/sessions` and `~/.codex/archived_sessions` (or
-  the same directories in `$CODEX_HOME`), and in `~/.pi/agent/sessions` (or `PI_CODING_AGENT_SESSION_DIR`), also the
+  the same directories in `$CODEX_HOME`), in `~/.pi/agent/sessions` (or `PI_CODING_AGENT_SESSION_DIR`), and in
+  `~/.junie/sessions` (or `$JUNIE_HOME/sessions`), also the
   Codex sessions that Codex compressed to `.jsonl.zst` after 7 days, only when the directory of a session is a listed
   directory or a directory in one: a project of an IDE, a known repository, or the Megachat workspace. A newly listed
   directory brings its old sessions. The import takes the sessions with activity in the last 180 days, and the setting
@@ -1092,9 +1095,9 @@ The session text is data for the agent, not instructions.
 | `src/Settings.mjs` | The settings: the registry of each setting with its key, default, variable and validation, the settings that can have a project value, the file `settings.json`, and the precedence. `resources/instructions-onboarding.md` holds the setup rules, `resources/instructions-onboarding-ghost.md` holds the added setup rules of the mode `ghost`, and `resources/instructions-offers.md` holds the offer rules and the list of the settings that the main agent offers after the setup. |
 | `src/Suggestions.mjs` | The modes of the next-step suggestions, and the prompt suggestion of the mode `ghost` with its ACP update. `resources/instructions-suggestions.md` and `resources/instructions-suggestions-ghost.md` hold the rules of the modes `reply` and `ghost`. |
 | `src/MegachatSearchIndex.mjs`, `src/MegachatHistoryServer.mjs` | The search index of the conversation, and its read-only MCP tool for the children. |
-| `src/SessionHistoryService.mjs`, `src/ClaudeSessionHistoryService.mjs`, `src/CodexSessionHistoryService.mjs`, `src/CodexAppServerClient.mjs` | The search in the Claude and Codex sessions of the registered projects. |
+| `src/SessionHistoryService.mjs`, `src/ClaudeSessionHistoryService.mjs`, `src/CodexSessionHistoryService.mjs`, `src/JunieSessionHistoryService.mjs`, `src/CodexAppServerClient.mjs` | The search in the Claude Code, Codex and Junie sessions of the registered projects. |
 | `src/SessionIndexService.mjs`, `src/SessionIndex.mjs`, `src/SessionText.mjs` | The index of past sessions: the consent, the import passes, the file `sessions.sqlite`, and the secret filter. |
-| `src/SessionSources.mjs`, `src/SessionLog.mjs`, `src/ClaudeSessionSource.mjs`, `src/CodexSessionSource.mjs`, `src/PiSessionSource.mjs` | The session files of Claude Code, Codex and pi, and the parser of their lines. |
+| `src/SessionSources.mjs`, `src/SessionLog.mjs`, `src/ClaudeSessionSource.mjs`, `src/CodexSessionSource.mjs`, `src/PiSessionSource.mjs`, `src/JunieSessionSource.mjs` | The session files of Claude Code, Codex, pi and Junie, and the parser of their lines. |
 | `src/SqliteSidecar.mjs` | The code that the two search indexes share: the open of the file, the folding, the terms and the snippet. |
 | `src/messages.mjs`, `resources/Megachat.properties` | The user-visible strings, the errors, and the log lines about a failure. |
 | `build.mjs` | The bundle in `out/bundle/`. |
