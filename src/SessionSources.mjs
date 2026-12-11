@@ -1,12 +1,13 @@
 import { homedir } from 'node:os'
 import { ClaudeSessionSource } from './ClaudeSessionSource.mjs'
 import { CodexArchiveSource, CodexSessionSource } from './CodexSessionSource.mjs'
+import { JunieSessionSource } from './JunieSessionSource.mjs'
 import { PiSessionSource } from './PiSessionSource.mjs'
 
 /**
  * The sources of past sessions: one for each agent. Each source has one interface, so the session index and a reader
  * of the tail of a log use the same code:
- * - `agent` is `claude`, `codex` or `pi`. `root` is the directory that holds the session files.
+ * - `agent` is `claude`, `codex`, `pi` or `junie`. `root` is the directory that holds the session files.
  * - `files(directories, fs)` gives `{ path, directory }` for each session file that can belong to one of the listed
  *   [directories]. `directory` is the listed directory when the path tells it, else undefined. The list can hold a
  *   file of another directory: only the `cwd` of the session tells it.
@@ -30,5 +31,6 @@ import { PiSessionSource } from './PiSessionSource.mjs'
  */
 export function sessionSources({ home = homedir(), environment = process.env } = {}) {
   return [new ClaudeSessionSource({ home, environment }), new CodexSessionSource({ home, environment }),
-    new CodexArchiveSource({ home, environment }), new PiSessionSource({ home, environment })]
+    new CodexArchiveSource({ home, environment }), new PiSessionSource({ home, environment }),
+    new JunieSessionSource({ home, environment })]
 }

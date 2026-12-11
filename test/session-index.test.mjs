@@ -411,7 +411,7 @@ test('with the consent off, Megachat reads no session file, watches nothing and 
   await tool('settings', { action: 'set', key: 'sessions.index', value: 'on' })
   await main.sessionIndex.idle()
   assert.ok(fs.calls.length > 0)
-  assert.equal(watch.watchers.length, 4)
+  assert.equal(watch.watchers.length, 5)
   assert.equal((await stat(path)).mode & 0o777, 0o600)
   const found = await tool('sessions', { cwd: project, agent: 'pi', query: 'pine' })
   assert.equal(found.pages[0].source, 'index')
@@ -436,7 +436,7 @@ test('with the consent off, Megachat reads no session file, watches nothing and 
   assert.equal(event.data.type, 'sessions')
   assert.equal(event.data.sessions, 2)
   assert.equal(event.data.projects, 1)
-  assert.deepEqual(event.data.agents, { claude: 1, codex: 0, pi: 1 })
+  assert.deepEqual(event.data.agents, { claude: 1, codex: 0, pi: 1, junie: 0 })
   // The pi session ends with a tool result, so it is unfinished. The Claude session ends with a prompt.
   assert.deepEqual(event.data.unfinished.map(session => session.sessionId).sort(), ['one', 'pi-one'])
   assert.match(entryText(event).text, /^Past sessions indexed: 2 sessions in 1 projects\n/, 'The history search finds the summary')
@@ -591,11 +591,11 @@ test('a root of a provider that does not exist at the start gets its watch when 
   const { index } = await service(t, directories, state, { watch: strict })
   await index.apply(ON)
   await index.idle()
-  assert.deepEqual(watch.watchers.map(item => [item.root, Boolean(item.options.recursive)]), [[home, false], [home, false], [home, false], [home, false]])
+  assert.deepEqual(watch.watchers.map(item => [item.root, Boolean(item.options.recursive)]), [[home, false], [home, false], [home, false], [home, false], [home, false]])
   await claudeSession(home, project, 'later', [claudeLine('u1', 'user', 'juniper later', project)])
   watch.change(home, 'unrelated.txt')
   await index.idle()
-  assert.equal(watch.watchers.filter(item => !item.closed).length, 4, 'A change of another name tries no watch')
+  assert.equal(watch.watchers.filter(item => !item.closed).length, 5, 'A change of another name tries no watch')
   watch.change(home, '.claude')
   await index.idle()
   const root = join(home, '.claude', 'projects')
@@ -1171,11 +1171,11 @@ test('the child MCP tools accept pi and say that the index is off', async t => {
 })
 
 test('each source parses a line into the session data and one entry with its key, role, time and tool kind', () => {
-  const [claude, codex, archive, pi] = sessionSources({ home: '/home/user', environment: {} })
-  assert.deepEqual([claude.root, codex.root, archive.root, pi.root], ['/home/user/.claude/projects', '/home/user/.codex/sessions',
-    '/home/user/.codex/archived_sessions', '/home/user/.pi/agent/sessions'])
-  assert.deepEqual(sessionSources({ home: '/h', environment: { PI_CODING_AGENT_SESSION_DIR: '/pi', CODEX_HOME: '/cx' } }).map(source => source.root).slice(1),
-    ['/cx/sessions', '/cx/archived_sessions', '/pi'])
+  const [claude, codex, archive, pi, junie] = sessionSources({ home: '/home/user', environment: {} })
+  assert.deepEqual([claude.root, codex.root, archive.root, pi.root, junie.root], ['/home/user/.claude/projects', '/home/user/.codex/sessions',
+    '/home/user/.codex/archived_sessions', '/home/user/.pi/agent/sessions', '/home/user/.junie/sessions'])
+  assert.deepEqual(sessionSources({ home: '/h', environment: { PI_CODING_AGENT_SESSION_DIR: '/pi', CODEX_HOME: '/cx', JUNIE_HOME: '/jn' } }).map(source => source.root).slice(1),
+    ['/cx/sessions', '/cx/archived_sessions', '/pi', '/jn/sessions'])
   const parse = (source, value, path = '/p/s1.jsonl') => source.parse(value, JSON.stringify(value), path)
   const time = '2026-11-10T10:00:00.000Z'
   assert.deepEqual(parse(claude, { type: 'assistant', uuid: 'u', cwd: '/w', timestamp: time,
@@ -1192,9 +1192,68 @@ test('each source parses a line into the session data and one entry with its key
   assert.deepEqual(parse(pi, { type: 'session', id: 'p1', cwd: '/w', timestamp: time }).meta, { sessionId: 'p1', cwd: '/w', startedAt: Date.parse(time) })
   assert.deepEqual(parse(pi, { type: 'message', id: 'ab12', timestamp: time, message: { role: 'user', content: 'hello' } }).entry,
     { key: `ab12:${time}`, role: 'user', timestamp: Date.parse(time), text: 'hello' })
+  const ms = Date.parse(time)
+  assert.deepEqual(parse(junie, { kind: 'UserPromptEvent', requestId: 'req-1', prompt: 'hello junie', timestampMs: ms }, '/jn/sessions/session-1/events.jsonl'),
+    { meta: { sessionId: 'session-1' }, entry: { key: 'req-1', role: 'user', timestamp: ms, text: 'hello junie' }, step: 'prompt' })
+  assert.deepEqual(parse(junie, { kind: 'SessionA2uxEvent', timestampMs: ms, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'st-1', result: 'done junie' } } }, '/jn/sessions/session-1/events.jsonl'),
+    { meta: { sessionId: 'session-1' }, entry: { key: 'result:st-1', role: 'assistant', timestamp: ms, text: 'done junie' }, step: 'reply' })
+  assert.equal(parse(junie, { kind: 'SessionA2uxEvent', timestampMs: ms, event: { agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 'st-2', status: 'IN_PROGRESS', command: 'npm test' } } }, '/jn/sessions/session-1/events.jsonl').entry.tool, 'call')
+  assert.equal(parse(junie, { kind: 'SessionA2uxEvent', timestampMs: ms, event: { agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 'st-2', status: 'COMPLETED', command: 'npm test', output: 'ok' } } }, '/jn/sessions/session-1/events.jsonl').entry.tool, 'result')
   assert.equal(claude.relevant('-w/s1.jsonl', [{ cwd: '/w' }]), true)
   assert.equal(claude.relevant('-x/s1.jsonl', [{ cwd: '/w' }]), false)
   assert.equal(claude.relevant('-w/s1/subagents/a.jsonl', [{ cwd: '/w' }]), false)
   assert.equal(pi.relevant('--w-sub--/a.jsonl', [{ cwd: '/w' }]), true)
   assert.equal(codex.relevant('2026/11/10/rollout-x.jsonl'), true)
+  assert.equal(junie.relevant('session-1/events.jsonl'), true)
+  assert.equal(junie.relevant('session-1/summary.json'), false)
+})
+
+test('Junie sessions enter the index with summary.json and index.jsonl metadata, deduplicate replayed steps, and answer search and read', async t => {
+  const directories = await fixture(t)
+  const { home, project, other } = directories
+  const sessionsRoot = join(home, '.junie', 'sessions')
+  const writeJunie = async (id, cwd, events, { summary = true, metadata, indexLine = false } = {}) => {
+    const dir = join(sessionsRoot, id)
+    await mkdir(dir, { recursive: true })
+    if (summary) await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: id, projectDir: cwd, taskName: `Task ${id}`, createdAt: NOW - DAY, updatedAt: NOW - 1000 }))
+    if (metadata) await writeFile(join(dir, 'session_metadata.json'), JSON.stringify(metadata))
+    if (indexLine) await appendFile(join(sessionsRoot, 'index.jsonl'), `${JSON.stringify({ sessionId: id, projectDir: cwd, taskName: `Indexed ${id}`, createdAt: NOW - DAY, updatedAt: NOW - 2000 })}\n`)
+    const path = join(dir, 'events.jsonl')
+    await writeFile(path, events.map(event => `${JSON.stringify(event)}\n`).join(''))
+    await utimes(path, new Date(NOW - 1000), new Date(NOW - 1000))
+    return path
+  }
+  await writeJunie('session-junie-1', project, [
+    { kind: 'UserPromptEvent', requestId: 'p1', presentablePrompt: 'Fix juniper build', timestampMs: NOW - 5000 },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 4000, event: { agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 't1', status: 'IN_PROGRESS', command: 'npm test' } } },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 3000, event: { agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 't1', status: 'COMPLETED', command: 'npm test', output: 'juniper ok password=hunter2hunter2' } } },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 2000, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r1', result: 'The juniper build is green.' } } },
+    // Junie replays completed blocks with the same stepId; the index must keep each entry once.
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 1500, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r1', result: 'The juniper build is green.' } } },
+    { kind: 'TaskState', state: 'COMPLETED', timestampMs: NOW - 1000 },
+  ], { metadata: { explicitTitle: 'Explicit Junie title' } })
+  // An older Junie session without summary.json resolves its projectDir from index.jsonl.
+  await writeJunie('session-junie-legacy', project, [
+    { kind: 'UserPromptEvent', requestId: 'p2', prompt: 'Legacy juniper check', timestampMs: NOW - 6000 },
+  ], { summary: false, indexLine: true })
+  // A Junie session in another unlisted directory must stay outside the index.
+  await writeJunie('session-junie-other', other, [
+    { kind: 'UserPromptEvent', requestId: 'p3', prompt: 'Other juniper check', timestampMs: NOW - 6000 },
+  ])
+  const state = fakeState({ workspaces: [project] })
+  const { index } = await service(t, directories, state)
+  await index.apply(ON)
+  await index.idle()
+  const sessions = new SessionHistoryService(state, { claude: liveSource(project), codex: liveSource(project), junie: liveSource(project) }, index)
+  const found = await sessions.search({ cwd: project, query: 'juniper' })
+  const juniePage = found.pages.find(page => page.agent === 'junie')
+  assert.equal(juniePage.source, 'index')
+  assert.deepEqual(juniePage.matches.map(match => match.sessionId).sort(), ['session-junie-1', 'session-junie-legacy'])
+  const read = await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-1' })
+  assert.equal(read.source, 'index')
+  assert.equal(read.session.title, 'Explicit Junie title')
+  assert.deepEqual(read.entries.map(entry => [entry.role, entry.tool ?? null]), [['user', null], ['assistant', 'call'], ['tool', 'result'], ['assistant', null]])
+  assert.ok(!read.entries[2].text.includes('hunter2'), 'The secret filter runs on Junie tool results')
+  assert.equal(read.entries[3].text, 'The juniper build is green.')
+  assert.equal(state.summaries[0].agents.junie, 2)
 })

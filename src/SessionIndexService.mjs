@@ -414,6 +414,8 @@ export class SessionIndexService {
 
   /** Reads the first lines of a file until the session tells its `cwd`. */
   async #peek(source, path) {
+    const extra = await source.meta?.(path, this.fs)
+    if (extra?.cwd) return extra.cwd
     for await (const batch of readLines(this.fs, path, { end: PEEK_BYTES, batchLines: 8, compressed: isCompressed(path) })) {
       for (const line of batch.lines) {
         const cwd = this.#parse(source, line, path)?.meta?.cwd
@@ -489,11 +491,17 @@ export class SessionIndexService {
       row = undefined
     }
     let meta
+    const extra = await source.meta?.(path, this.fs)
     if (row) meta = { ...(await this.index.sessionOf(row.session)) }
     else {
-      const cwd = file.cwd !== undefined ? file.cwd : await this.#peek(source, path)
+      const cwd = file.cwd !== undefined ? file.cwd : extra?.cwd ?? await this.#peek(source, path)
       if (!cwd || !directoryOf(cwd, directories)) { await this.index.outside({ ...file, agent }, cwd ?? null); return true }
       meta = { cwd }
+    }
+    if (extra) {
+      meta.sessionId ??= extra.sessionId
+      meta.startedAt ??= extra.startedAt
+      if (extra.title !== undefined && !(meta.titleRank > extra.titleRank)) Object.assign(meta, { title: extra.title, titleRank: extra.titleRank })
     }
     // The size of a file is stored only after the import reached its end, so a stopped import continues later.
     const partial = { ...file, agent, size: -1, tail: row?.tail ?? null }
@@ -511,7 +519,7 @@ export class SessionIndexService {
         if (found.title !== undefined && !(meta.titleRank > found.titleRank)) Object.assign(meta, { title: found.title, titleRank: found.titleRank })
         if (parsed.entry) entries.push({ ...parsed.entry, ...indexedText(parsed.entry.text, this.secrets) })
       }
-      meta.sessionId ??= nameOf(path)
+      meta.sessionId ??= source.nameId?.(path) ?? nameOf(path)
       partial.tail = compressed ? null : await this.#tail(path, batch.end)
       await this.index.write(partial, meta, entries, batch.end)
       while (await this.index.mergeStep()) await pause()
@@ -521,7 +529,7 @@ export class SessionIndexService {
       await pause()
       if (signal?.aborted || deadline !== undefined && this.clock.now() > deadline) return false
     }
-    meta.sessionId ??= nameOf(path)
+    meta.sessionId ??= source.nameId?.(path) ?? nameOf(path)
     if (offset === (row?.offset ?? 0)) await this.index.write(partial, meta, [], offset)
     await this.index.touch({ ...file, agent })
     return true
@@ -530,7 +538,7 @@ export class SessionIndexService {
   /** The summary of the first pass for the main agent: the counts, and the last unfinished sessions. */
   async #summary(passId, directories) {
     const sessions = await this.index.sessions()
-    const agents = { claude: 0, codex: 0, pi: 0 }
+    const agents = { claude: 0, codex: 0, pi: 0, junie: 0 }
     const projects = new Set()
     let entries = 0
     for (const session of sessions) {

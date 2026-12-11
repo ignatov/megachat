@@ -243,7 +243,7 @@ export class SessionCatalog {
     const meta = parsed.meta ?? {}
     record.sessionId ??= meta.sessionId
     record.cwd ??= meta.cwd
-    record.startedAt ??= meta.startedAt ?? timeOf(value.timestamp)
+    record.startedAt ??= meta.startedAt ?? timeOf(value.timestamp ?? value.timestampMs)
     if (meta.title !== undefined && (record.titleRank === undefined || meta.titleRank > record.titleRank || newer && meta.titleRank === record.titleRank))
       Object.assign(record, { title: indexedTitle(meta.title, this.secrets), titleRank: meta.titleRank })
   }
@@ -269,6 +269,14 @@ export class SessionCatalog {
    */
   async #full(source, path, stat, old) {
     const record = old ? { sessionId: old.sessionId, cwd: old.cwd, startedAt: old.startedAt, title: old.title, titleRank: old.titleRank } : {}
+    const extra = await source.meta?.(path, this.fs)
+    if (extra) {
+      record.sessionId ??= extra.sessionId
+      record.cwd ??= extra.cwd
+      record.startedAt ??= extra.startedAt
+      if (extra.title !== undefined && (record.titleRank === undefined || extra.titleRank >= record.titleRank))
+        Object.assign(record, { title: indexedTitle(extra.title, this.secrets), titleRank: extra.titleRank })
+    }
     for await (const batch of readLines(this.fs, path, { end: Math.min(stat.size, HEAD_BYTES), chunkBytes: TAIL_BYTES, batchLines: 8 })) {
       for (const line of batch.lines) {
         const item = parseLine(source, line, path)
