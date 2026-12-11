@@ -27,4 +27,5 @@
 - [x] 3.8 Add the setting `children.junieEffort`, and send its effort after the model of a Junie session (`junieEffortAllowed` of `src/AcpRunService.mjs`), with the strings, the README and the tests.
 - [x] 3.9 Record the real runs of `XHIGH` through Central and of the effort `xhigh` of Junie in `docs/manual-checks.md`.
 - [x] 3.10 Follow the breaking changes of Pi Durable 1.6.1 to 1.8.0 (`admit`, the tagged result of `beforeCompact`, `flushDir`), and remove the requirement and the test of a daemon of v0.3.0 on a state of this build.
+- [x] 3.11 Add `JunieSessionSource` and `JunieSessionHistoryService` for live and indexed Junie session search, history reading (`agents_sessions`, `agents_session_history`, child MCP tools, `order: "newest"`), and `agents_resume` with `children.junieModel` and `children.junieEffort`, with strings, README, OpenSpec deltas and tests.
 - [ ] 3.6 By hand in Air: pick Gemini 4 Neon in the choice of the main agent, send a prompt, and delegate a small task with `agent=junie`. Record it in `docs/manual-checks.md`.

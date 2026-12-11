@@ -36,6 +36,12 @@ Where it shows: the chat (the tools `agents_settings`, `agents_spawn`, `agents_s
 - **The account check** also checks Junie when Megachat finds a Junie or `children.agent` is `junie`.
 - A follow-up and a continuation load the Junie session with `session/load`. A message of the user goes to a Junie
   child that works through `_session/steering`, because Junie announces `_meta.steering.supported`.
+- **Junie session search, history and resume.** `JunieSessionSource` reads `~/.junie/sessions/<sessionId>/events.jsonl`
+  (or `$JUNIE_HOME/sessions`) with metadata from `summary.json`, `session_metadata.json` and `index.jsonl` for the local
+  session index and the live table of `agents_session_history` (`order: "newest"`). `JunieSessionHistoryService` reads
+  Junie sessions live when `sessions.index` is off. `agents_sessions`, `agents_session_history` and the child MCP
+  history tools include `junie`. `agents_resume` accepts `agent=junie`, preserves the existing session in the session
+  list, and applies `children.junieModel` and `children.junieEffort`.
 
 ## Capabilities
 
@@ -51,7 +57,10 @@ None.
 - `settings`: a model of `children.junieModel` need not be in the registry, and the choice of the main agent offers
   Gemini 4 Neon.
 - `conversation`: the model registry has Gemini 4 Neon through Central.
-- `delegation`: a task can go to Junie.
+- `delegation`: a task can go to Junie, and `agents_resume` can continue an existing Junie session.
+- `session-history`: `agents_sessions`, `agents_session_history` and the child MCP history tools include Junie.
+- `session-index`: the local session index includes `~/.junie/sessions` (`$JUNIE_HOME/sessions`).
+- `session-logs`: the live table of session files includes Junie for `agents_session_history` with `order: "newest"`.
 - `accounts`: the check of Junie.
 - `launch`: the launch of a Junie child.
 - `session-notes`: the requirement that a daemon of v0.3.0 opens a state of this build goes away. Pi Durable 1.8.0
@@ -71,9 +80,6 @@ already sends to the Claude and Codex adapters. Air needs no change.
 
 ## Out of scope
 
-- The search and the read of a Junie session: `agents_sessions` and `agents_session_history` know no Junie session. So
-  `agents_resume` cannot continue a Junie session that Megachat did not start. A session source of `~/.junie/sessions`
-  is issue #44.
 - The service record of Air and the link of the row of a Junie child to its session in Air. Air knows only the
   sessions of Claude Code and Codex there. A Junie child session stays in the session list of its project.
 - The running Junie processes in `agents_running`, and `agents_archive` of a Junie session.

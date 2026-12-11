@@ -72,6 +72,18 @@ A run has the agent `junie`. `serviceSession` is `false` for a Junie run, so `_s
 session. `settings.json` gets the key `children.junieModel`, global or for a project. An older file has no key, so the
 default `gemini-4-neon` applies, and an older build ignores the key and keeps it.
 
+### Junie sessions on disk
+
+Junie stores each saved session under `~/.junie/sessions/<sessionId>/` (or `$JUNIE_HOME/sessions/<sessionId>/`) with
+`events.jsonl` for the event stream, `summary.json` for `projectDir`, `taskName` and timestamps, optional
+`session_metadata.json` for `explicitTitle` and `archived`, and a root `index.jsonl` as fallback metadata for older
+sessions without `summary.json`. `events.jsonl` does not carry `projectDir`, so `JunieSessionSource` exposes `meta(path, fs)`
+to read those sibling files for both `SessionIndexService` and `SessionCatalog`. Junie re-emits completed tool and
+result blocks with the same `stepId`, so entries are keyed by `requestId` and `stepId` to deduplicate them cleanly in
+both live reads (`JunieSessionHistoryService`) and `sessions.sqlite`. `agents_resume` validates the session through
+`SessionHistoryService.read`, admits a `junie` run with `serviceSession: false`, and lets `AcpRunService` call
+`session/load` and apply `children.junieModel` and `children.junieEffort`.
+
 ### Through a disconnect and a restart
 
 Nothing changes. A Junie run is an ACP run of the daemon, as a Codex run is: the state keeps the run, and a restart
