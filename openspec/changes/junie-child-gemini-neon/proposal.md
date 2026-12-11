@@ -42,6 +42,12 @@ Where it shows: the chat (the tools `agents_settings`, `agents_spawn`, `agents_s
   Junie sessions live when `sessions.index` is off. `agents_sessions`, `agents_session_history` and the child MCP
   history tools include `junie`. `agents_resume` accepts `agent=junie`, preserves the existing session in the session
   list, and applies `children.junieModel` and `children.junieEffort`.
+- **Junie running sessions, archiving and Air service sessions.** `agents_running`, `agents_stop` and `sessions.notes`
+  include running Junie processes (CLI, IDE and Megachat children) and read status from `events.jsonl` (including
+  `AskAsyncRequestUpdatedEvent` / `INPUT_REQUIRED`) and pending Megachat permissions. `agents_archive` supports
+  `archive`, `restore`, `list` and `search` for `agent=junie` via sibling `session_metadata.json` (`archived: true`/`false`),
+  resume command `junie junie://sessions/<sessionId>`, and read-only Air thread checks (`namespaceId: "junie"`).
+  `children.showInProject` controls `_session/service/record` and `asyncTaskSessions` (`rowSession`) for Junie children.
 
 ## Capabilities
 
@@ -61,6 +67,7 @@ None.
 - `session-history`: `agents_sessions`, `agents_session_history` and the child MCP history tools include Junie.
 - `session-index`: the local session index includes `~/.junie/sessions` (`$JUNIE_HOME/sessions`).
 - `session-logs`: the live table of session files includes Junie for `agents_session_history` with `order: "newest"`.
+- `running-sessions`: `agents_running`, `agents_stop` and `sessions.notes` include running Junie processes.
 - `accounts`: the check of Junie.
 - `launch`: the launch of a Junie child.
 - `session-notes`: the requirement that a daemon of v0.3.0 opens a state of this build goes away. Pi Durable 1.8.0
@@ -80,9 +87,6 @@ already sends to the Claude and Codex adapters. Air needs no change.
 
 ## Out of scope
 
-- The service record of Air and the link of the row of a Junie child to its session in Air. Air knows only the
-  sessions of Claude Code and Codex there. A Junie child session stays in the session list of its project.
-- The running Junie processes in `agents_running`, and `agents_archive` of a Junie session.
 - `children.permissionMode` for Junie. Junie keeps its own option `brave_mode`.
 - An effort setting of a Claude or Codex child. They take the effort of their own settings files.
 - A pair with Junie in the setup questions of the onboarding.
