@@ -7,7 +7,7 @@ import { terminalStates } from './MegachatState.mjs'
  */
 
 /** The name of each agent for the user, also the name of the service of an agent that owns a session. */
-const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode' }
+const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode', junie: 'Junie' }
 export const AGENTS = Object.keys(AGENT_NAMES)
 const MEGACHAT = 'Megachat'
 
@@ -23,6 +23,7 @@ const PROGRAMS = [
   { agent: 'codex', role: 'agent', names: ['codex'], script: /\/@openai\/codex\// },
   { agent: 'pi', role: 'agent', names: ['pi'], script: /\/pi-coding-agent\// },
   { agent: 'opencode', role: 'agent', names: ['opencode'], script: /\/opencode-ai\// },
+  { agent: 'junie', role: 'agent', names: ['junie'], script: /\/junie\// },
 ]
 const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'deno'])
 /** The apps that own a session as an IDE: the JetBrains IDEs, the other editors, and the desktop apps of the agents. */

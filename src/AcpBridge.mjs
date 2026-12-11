@@ -28,7 +28,7 @@ function runTitle(state, run) {
 }
 
 /** The name of an agent of `agents_running` for the stop dialog. */
-const sessionAgentName = agent => ({ claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode' })[agent] ?? String(agent ?? '?')
+const sessionAgentName = agent => ({ claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode', junie: 'Junie' })[agent] ?? String(agent ?? '?')
 
 /**
  * An `agent_message_chunk` of the main session. Each chunk has the phase `final_answer` of Air on the update
@@ -136,13 +136,13 @@ export function taskRows(state) {
 
 /**
  * The session of the provider of [run] for its row in Air, with the same address as `_session/service/record`, or
- * `null`. Only a Claude or a Codex run with a provider session has one. A pi run has `providerSessionId` too, but it
- * is the conversation of the harness and not a session of Claude Code or Codex. A run without the field `agent` is
- * from before the choice of the agent, so it is a Claude run.
+ * `null`. Only a Claude, Codex or Junie run with a provider session has one. A pi run has `providerSessionId` too, but
+ * it is the conversation of the harness and not a session of Claude Code, Codex or Junie. A run without the field
+ * `agent` is from before the choice of the agent, so it is a Claude run.
  */
 export function rowSession(run) {
   const agentId = run?.agent ?? 'claude'
-  if (!run?.providerSessionId || (agentId !== 'claude' && agentId !== 'codex')) return null
+  if (!run?.providerSessionId || (agentId !== 'claude' && agentId !== 'codex' && agentId !== 'junie')) return null
   return { agentId, sessionId: run.providerSessionId, cwd: run.cwd }
 }
 

@@ -154,7 +154,8 @@ export class RunningAgents {
       const id = row.run?.sessionId ?? row.process?.sessionId
       if (!id) continue
       const known = catalog.session(row.agent, id)
-      const path = known?.path ?? (row.process?.cwd ? catalog.source(row.agent)?.pathOf?.(row.process.cwd, id) : undefined)
+      const cwd = row.run?.cwd ?? row.process?.cwd
+      const path = known?.path ?? (cwd ? catalog.source(row.agent)?.pathOf?.(cwd, id) : undefined)
       if (path) wanted.add(path)
     }
     // A read log of an agent that keeps it open gets a stat at each scan, and a read after a change: macOS reports a

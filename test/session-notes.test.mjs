@@ -109,6 +109,15 @@ test('a session gets a note for a long wait for a permission or for a stuck step
   // A reading that comes and goes gives no second note: the session reads as working one time, then waits with the same start.
   const away = planNotes(records, [row(10, 'working', null)], now + MINUTE)
   assert.deepEqual(away.due, [])
+  // A stuck Junie session (external and Megachat child) formats its agent name as Junie.
+  const juniePlan = planNotes({}, [
+    row(20, 'stuck', now - 20 * MINUTE, { agent: 'junie', cwd: '/work/junie-app', title: 'Refactor' }),
+    row(21, 'stuck', now - 12 * MINUTE, { agent: 'junie', cwd: '/work/junie-app', title: 'Child task', parent: megachat }),
+  ], now)
+  assert.equal(noteText(juniePlan.due, now), [message('notes.title.many', 2),
+    lineOf('stuck', 'Junie', 'junie-app', '"Refactor"', message('notes.minutes', 20)),
+    lineOf('stuck', message('notes.child', 'Junie'), 'junie-app', '"Child task"', message('notes.minutes', 12)),
+    message('notes.end')].join('\n'))
   const [key] = Object.keys(away.changes)
   assert.equal(away.changes[key].left, true)
   const back = planNotes({ ...records, ...away.changes }, [rows[0]], now + 2 * MINUTE)

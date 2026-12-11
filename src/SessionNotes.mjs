@@ -30,7 +30,7 @@ export const NOTE_KIND = 'air.megachat.note'
 export const NOTE_PROVIDER = 'megachat'
 const TITLE_LIMIT = 80
 
-const agentName = agent => ({ claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode' })[agent] ?? String(agent ?? '?')
+const agentName = agent => ({ claude: 'Claude Code', codex: 'Codex', pi: 'pi', opencode: 'OpenCode', junie: 'Junie' })[agent] ?? String(agent ?? '?')
 
 /**
  * The key of the record of a session: a hash of the agent, the session ID and the process. So the state holds no

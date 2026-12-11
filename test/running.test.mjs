@@ -259,7 +259,7 @@ test('the list is bounded: limit, nextCursor and truncated page through 500 sess
   }
   await assert.rejects(running.query({ limit: 201 }), { code: 'invalid' })
   await assert.rejects(running.query({ cursor: 'not a cursor' }), { code: 'invalid' })
-  await assert.rejects(running.query({ agent: 'junie' }), { code: 'invalid' })
+  await assert.rejects(running.query({ agent: 'unknown' }), { code: 'invalid' })
   await assert.rejects(running.query({ state: 'stuck' }), { code: 'invalid' })
 })
 
@@ -442,4 +442,58 @@ test('the main agent has the tool agents_running, and the children do not get it
   const answer = JSON.parse((await tool.execute({ agent: 'pi' })).output[0].text)
   assert.deepEqual(answer.sessions.map(row => [row.pid, row.cwd, row.parent.kind]), [[51, '/work/pi', 'multiplexer']])
   assert.ok(!(await readFile(new URL('../src/MegachatHistoryServer.mjs', import.meta.url), 'utf8')).includes('running'))
+})
+
+test('Junie processes are detected across terminal, IDE, Megachat child and orphan, with pending permissions and log status', async () => {
+  const processes = [
+    proc(1, 0, '/sbin/launchd'),
+    proc(2, 1, '/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal', { name: 'Terminal' }),
+    proc(3, 2, '-zsh'),
+    proc(4, 3, 'bash /Users/user/.local/bin/junie', { name: 'bash' }),
+    proc(100, 4, '/Users/user/.local/share/junie/versions/4289.3/Applications/junie.app/Contents/MacOS/junie', { name: 'junie', cpu: 2 }),
+    proc(5, 1, '/Applications/IntelliJ IDEA 2027.1 Nightly.app/Contents/MacOS/idea', { name: 'idea' }),
+    proc(101, 5, '/Users/user/Library/Caches/JetBrains/IntelliJIdea2027.1/acp-agents/junie/4289.3.0/Applications/junie.app/Contents/MacOS/junie --acp=true', { name: 'junie' }),
+    proc(DAEMON, 5, '/opt/homebrew/bin/node /Users/user/src/megachat/src/main.mjs daemon', { name: 'node' }),
+    proc(102, DAEMON, '/opt/homebrew/bin/node /Users/user/src/megachat/src/child-supervisor.mjs /Users/user/.local/bin/central run junie -- --acp=true', { name: 'node' }),
+    proc(103, 102, '/Users/user/.local/bin/central run junie -- --acp=true', { name: 'central' }),
+    proc(104, 103, 'node /Users/user/src/megachat/bin/junie --acp=true', { name: 'node' }),
+    proc(105, 104, 'bash /Users/user/.local/bin/junie --acp=true', { name: 'bash' }),
+    proc(106, 105, '/Users/user/.local/share/junie/versions/4289.3/Applications/junie.app/Contents/MacOS/junie --acp=true', { name: 'junie' }),
+    proc(107, 1, 'bash /Users/user/.local/bin/junie', { name: 'bash' }),
+    proc(108, 107, '/Users/user/.local/share/junie/versions/4289.3/Applications/junie.app/Contents/MacOS/junie', { name: 'junie' }),
+  ]
+  const junieRuns = [
+    { id: 'junie-live', pid: 102, agent: 'junie', generation: 1, status: 'approval', providerSessionId: 'session-junie-1', title: 'Junie work', cwd: '/work/junie-child', prompt: SECRET },
+  ]
+  const stateWithPerm = {
+    snapshot: async () => ({
+      runs: Object.fromEntries(junieRuns.map(run => [run.id, run])),
+      permissions: { 'perm-1': { id: 'perm-1', runId: 'junie-live', generation: 1, status: 'pending' } },
+    }),
+  }
+  const clock = fakeClock(START + 300000)
+  const record100 = { path: '/h/.junie/sessions/session-term/events.jsonl', agent: 'junie', sessionId: 'session-term', cwd: '/work/term', title: 'CLI task', step: 'reply', startedAt: START + 100000, mtimeMs: clock.now() - 60000, read: true }
+  const catalog = {
+    sources: [],
+    source: agent => agent === 'junie' ? {} : undefined,
+    get: path => path === record100.path ? record100 : undefined,
+    of: agent => agent === 'junie' ? [record100] : [],
+    session: (agent, id) => agent === 'junie' && id === 'session-term' ? record100 : undefined,
+    ensure: async () => undefined,
+    read: async () => undefined,
+    progress: { recent: true, done: 1, total: 1 },
+  }
+  const running = new RunningAgents(stateWithPerm, {
+    table: fakeTable(processes, { 100: '/work/term', 101: '/work/ide', 108: '/work/orphan' }),
+    clock, daemonPid: DAEMON, logs: () => catalog,
+  })
+  const answer = await running.query({ agent: 'junie', limit: 50 })
+  const rows = Object.fromEntries(answer.sessions.map(row => [row.pid, row]))
+  assert.deepEqual(Object.keys(rows).map(Number).sort((a, b) => a - b), [100, 101, 106, 108])
+  assert.deepEqual([rows[100].parent.kind, rows[100].parent.name, rows[100].sessionId, rows[100].status, rows[100].state],
+    ['terminal', 'Terminal', 'session-term', 'waiting_for_user', 'active'])
+  assert.deepEqual([rows[101].parent.kind, rows[101].parent.name, rows[101].state], ['ide', 'IntelliJ IDEA 2027.1 Nightly', 'idle'])
+  assert.deepEqual([rows[106].parent.kind, rows[106].cwd, rows[106].sessionId, rows[106].status],
+    ['megachat', '/work/junie-child', 'session-junie-1', 'waiting_for_permission'])
+  assert.deepEqual([rows[108].state, rows[108].cwd], ['orphan', '/work/orphan'])
 })
