@@ -10,6 +10,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-work
 import { MemoryStorage } from '@earendil-works/pi-durable'
 import { AcpRunService } from '../src/AcpRunService.mjs'
 import { JunieSessionHistoryService } from '../src/JunieSessionHistoryService.mjs'
+import { rowSession } from '../src/AcpBridge.mjs'
 import { message } from '../src/messages.mjs'
 import { terminalStates } from '../src/MegachatState.mjs'
 import { RULES_LIMIT } from '../src/PiChild.mjs'
@@ -545,4 +546,17 @@ test('agents_resume continues an existing foreign Junie session, preserves it in
   const request = JSON.parse(await readFile(join(cwd, 'session-request.json'), 'utf8'))
   assert.deepEqual([request.operation, request.sessionId], ['load', sessionId])
   assert.deepEqual(await configs(), ['model=v1:13:proxy:central:gemini-4-neon before the prompt', 'effort=high before the prompt'])
+})
+
+test('children.showInProject controls Air serviceSessions and rowSession works for Junie children', { timeout: 20000 }, async t => {
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:gemini-4-neon' }
+  const { cwd, turn } = await fixture(t, { 'children.agent': 'junie', 'children.showInProject': false },
+    { childLaunch: async () => ({ env }) })
+  const state = await turn('hidden', call('agents_spawn', { cwd, prompt: 'hidden junie task' }), fauxAssistantMessage('Started.'))
+  const [run] = Object.values(state.runs)
+  assert.deepEqual([run.agent, run.status, run.serviceSession], ['junie', 'completed', true])
+  const recorded = Object.values(state.serviceSessions)
+  assert.equal(recorded.length, 1)
+  assert.deepEqual([recorded[0].agent, recorded[0].cwd, recorded[0].providerSessionId], ['junie', cwd, run.providerSessionId])
+  assert.deepEqual(rowSession(run), { agentId: 'junie', sessionId: run.providerSessionId, cwd })
 })

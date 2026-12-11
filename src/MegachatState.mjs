@@ -1203,10 +1203,9 @@ export class MegachatState {
         requestId, digest: hash, prompt: args.prompt, cwd: args.cwd, status: 'admitted',
         ...(args.title === undefined ? {} : { title: args.title.trim() }),
         providerSessionId,
-        // A pi child has no session file of Claude Code or Codex, so Air has no session of it to hide. The service record
-        // of Air knows only the sessions of Claude Code and Codex, so a Junie child gets none either. With
+        // A pi child has no session file of Claude Code, Codex or Junie, so Air has no session of it to hide. With
         // `children.showInProject`, a new session stays in the session list of its project. A next run keeps the choice.
-        serviceSession: agent === 'pi' || agent === 'junie' ? false : previous?.serviceSession ?? (!args.providerSessionId && !showInProject),
+        serviceSession: agent === 'pi' ? false : previous?.serviceSession ?? (!args.providerSessionId && !showInProject),
         generation: null, pid: null, output: '', truncated: false,
         cancelRequested: false, createdAt: Date.now(), closed: false,
       }

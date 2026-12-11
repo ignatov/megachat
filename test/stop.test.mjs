@@ -392,7 +392,7 @@ test('the result gives the outcome of a failed signal, and the default signal fu
 })
 
 test('the dialog names each PID with its agent and project, and offers a stop one time and a refusal, with no option for always', () => {
-  const targets = Array.from({ length: 20 }, (_, index) => ({ pid: 40000 + index, agent: ['claude', 'codex', 'pi', 'opencode'][index % 4],
+  const targets = Array.from({ length: 20 }, (_, index) => ({ pid: 40000 + index, agent: ['claude', 'codex', 'pi', 'opencode', 'junie'][index % 5],
     cwd: index === 3 ? null : `/work/project-${index}` }))
   const expiresAt = new Date(Date.now() + STOP_REQUEST_MS).toISOString()
   const params = stopPermission({ id: 'request-1', signal: 'SIGTERM', expiresAt, targets })
@@ -411,6 +411,7 @@ test('the dialog names each PID with its agent and project, and offers a stop on
   assert.equal(lines[0], message('stop.dialog.line', 40000, 'Claude Code', 'project-0'))
   assert.equal(lines[1], message('stop.dialog.line', 40001, 'Codex', 'project-1'))
   assert.equal(lines[3], message('stop.dialog.line.noProject', 40003, 'OpenCode'))
+  assert.equal(lines[4], message('stop.dialog.line', 40004, 'Junie', 'project-4'))
   assert.deepEqual(params.options.map(option => [option.optionId, option.kind, option.name]), [
     ['stop', 'allow_once', message('stop.option.stop.SIGTERM')], ['keep', 'reject_once', message('stop.option.keep')]])
   assert.equal(params.options[0]._meta.jetbrains.air.permission.description, message('stop.option.stop.description', 'SIGTERM'))

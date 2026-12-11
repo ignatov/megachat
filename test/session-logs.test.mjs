@@ -879,3 +879,36 @@ test('agents_session_history with order newest reads a Junie session from the en
   assert.deepEqual(older.entries.map(entry => [entry.role, entry.text]), [['user', 'First prompt']])
   assert.equal(older.nextCursor, null)
 })
+
+test('Junie log tail gives working, stuck, waiting_for_user (including AskAsyncRequestUpdatedEvent) and idle', async t => {
+  const home = await temporary(t)
+  const make = async (id, events, mtime) => {
+    const dir = join(home, '.junie', 'sessions', id)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: id, projectDir: `/work/${id}`, taskName: id, createdAt: NOW - HOUR, updatedAt: mtime }))
+    const ep = join(dir, 'events.jsonl')
+    await writeFile(ep, events.map(e => `${JSON.stringify(e)}\n`).join(''))
+    await utimes(ep, new Date(mtime), new Date(mtime))
+  }
+  await make('j-working', [
+    { kind: 'UserPromptEvent', requestId: 'p1', prompt: 'run', timestampMs: NOW - 2 * MINUTE },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - MINUTE, event: { state: 'IN_PROGRESS', agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 't1', status: 'IN_PROGRESS', command: 'npm test' } } },
+  ], NOW - MINUTE)
+  await make('j-stuck', [
+    { kind: 'UserPromptEvent', requestId: 'p1', prompt: 'run', timestampMs: NOW - 20 * MINUTE },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 15 * MINUTE, event: { state: 'IN_PROGRESS', agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 't1', status: 'IN_PROGRESS', command: 'sleep 999' } } },
+  ], NOW - 15 * MINUTE)
+  await make('j-ask', [
+    { kind: 'UserPromptEvent', requestId: 'p1', prompt: 'help', timestampMs: NOW - 5 * MINUTE },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 3 * MINUTE, event: { state: 'INPUT_REQUIRED', agentEvent: { kind: 'AskAsyncRequestUpdatedEvent', stepId: 'a1', title: 'Which option?' } } },
+  ], NOW - 3 * MINUTE)
+  await make('j-idle', [
+    { kind: 'UserPromptEvent', requestId: 'p1', prompt: 'done', timestampMs: NOW - HOUR },
+    { kind: 'TaskState', state: 'COMPLETED', timestampMs: NOW - 45 * MINUTE },
+  ], NOW - 45 * MINUTE)
+  const { catalog } = await catalogOf(t, home)
+  assert.equal(sessionStatus(catalog.session('junie', 'j-working'), NOW), 'working')
+  assert.equal(sessionStatus(catalog.session('junie', 'j-stuck'), NOW), 'stuck')
+  assert.equal(sessionStatus(catalog.session('junie', 'j-ask'), NOW), 'waiting_for_user')
+  assert.equal(sessionStatus(catalog.session('junie', 'j-idle'), NOW), 'idle')
+})

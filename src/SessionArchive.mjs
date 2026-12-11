@@ -36,6 +36,7 @@ const PUSH = /\b[0-9a-f]{7,40}\.\.([0-9a-f]{7,40})\s+\S+ -> /g
 const EDIT_CALL = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit|write)\b/
 const EDIT_PATH = /"(?:file_path|notebook_path|path)":\s?"((?:[^"\\]|\\.)+)"/g
 const PATCH_PATH = /\*\*\* (?:Update|Add) File: (\S[^\n]*)/g
+const JUNIE_FILES = /^file_changes\s+(.+)$/
 const RUN_ENDED = new Set(['completed', 'failed', 'cancelled', 'stopped', 'abandoned'])
 
 /** The title as Air normalizes it: each run of white space is one space, trimmed. `undefined` for an empty title. */
@@ -61,7 +62,8 @@ export const sessionLabel = (title, sessionId) => `${visibleTitle(title ?? '', s
 
 /** The command that continues a session. */
 export const resumeCommand = (agent, sessionId) => agent === 'claude' ? `claude --resume ${sessionId}`
-  : agent === 'codex' ? `codex resume ${sessionId}` : `pi --session ${sessionId}`
+  : agent === 'codex' ? `codex resume ${sessionId}`
+    : agent === 'junie' ? `junie junie://sessions/${sessionId}` : `pi --session ${sessionId}`
 
 /** The bytes of the title records of Claude Code, as Air writes them: `custom-title`, then `agent-name`. */
 const claudeRecords = (sessionId, title) => [['custom-title', 'customTitle'], ['agent-name', 'agentName']]
@@ -135,6 +137,38 @@ export async function writeTitle({ agent, path, sessionId, archive, title, now =
   let id
   do { id = randomBytes(4).toString('hex') } while (ids.has(id))
   await appendFile(path, `${JSON.stringify({ type: 'session_info', id, parentId: leaf, timestamp: new Date(now).toISOString(), name: next })}\n`, { flag: 'a' })
+  return true
+}
+
+const junieMetadataPath = path => join(dirname(path), 'session_metadata.json')
+
+/** True when a Junie session's sibling `session_metadata.json` marks it as archived. */
+export async function junieArchivedState(path, fs) {
+  try {
+    const value = JSON.parse(await fs.readFile(junieMetadataPath(path), 'utf8'))
+    return value && typeof value === 'object' && !Array.isArray(value) && value.archived === true
+  }
+  catch { return false }
+}
+
+/**
+ * Sets `archived` in a Junie session's sibling `session_metadata.json`, preserving all other fields such as
+ * `explicitTitle` and `forkedFrom`. Writes atomically via a temporary file and returns `false` when already in state.
+ */
+export async function writeJunieArchived({ path, archive }, fs) {
+  const target = junieMetadataPath(path)
+  let current = {}
+  const info = await fs.stat(target).catch(() => undefined)
+  if (info?.isFile()) {
+    const parsed = JSON.parse(await fs.readFile(target, 'utf8'))
+    requireCondition(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+    current = parsed
+  }
+  if (Boolean(current.archived) === Boolean(archive)) return false
+  const next = { ...current, archived: Boolean(archive) }
+  const temporary = `${target}.tmp.${randomBytes(8).toString('hex')}`
+  await fs.writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+  await fs.rename(temporary, target)
   return true
 }
 
@@ -213,7 +247,7 @@ export class SessionArchive {
       return this.named(await this.cards.page({ query, cursor }))
     }
     requireCondition(Array.isArray(sessions) && sessions.length >= 1 && sessions.length <= ARCHIVE_MAX_SESSIONS)
-    requireCondition(sessions.every(item => item && ['claude', 'codex', 'pi'].includes(item.agent) && typeof item.sessionId === 'string' && /^[\w.:-]{1,100}$/.test(item.sessionId)))
+    requireCondition(sessions.every(item => item && ['claude', 'codex', 'pi', 'junie'].includes(item.agent) && typeof item.sessionId === 'string' && /^[\w.:-]{1,100}$/.test(item.sessionId)))
     requireCondition(new Set(sessions.map(item => `${item.agent}:${item.sessionId}`)).size === sessions.length)
     const catalog = this.catalog()
     if (!catalog) throw new MegachatError('archiveConsent')
@@ -225,7 +259,7 @@ export class SessionArchive {
     const named = []
     for (const card of cards) {
       const entry = { ...card, label: sessionLabel(card.title, card.sessionId) }
-      if (!card.restoredAt && (card.hidden === 'title' || card.hidden === 'codex')) Object.assign(entry, await this.airState(card.agent, card.sessionId, card.cwd, true, false))
+      if (!card.restoredAt && (card.hidden === 'title' || card.hidden === 'codex' || card.hidden === 'metadata')) Object.assign(entry, await this.airState(card.agent, card.sessionId, card.cwd, true, false))
       named.push(entry)
     }
     return { cards: named, nextCursor }
@@ -315,6 +349,7 @@ export class SessionArchive {
 
   async archivedState(agent, record) {
     if (agent === 'codex') return this.codexArchived(record.sessionId ?? record.nameId)
+    if (agent === 'junie') return junieArchivedState(record.path, this.fs)
     return (await titleState(agent, record.path, this.fs).catch(() => undefined))?.archived === true
   }
 
@@ -395,7 +430,7 @@ export class SessionArchive {
     }
   }
 
-  /** Hides a session that no process runs: the title records of Air, or `codex archive`. Gives the kind of the hide. */
+  /** Hides a session that no process runs: the title records of Air, `codex archive`, or Junie `session_metadata.json`. */
   async hide({ agent, sessionId }, record) {
     if (agent === 'codex') {
       await this.codex(['archive', sessionId])
@@ -403,6 +438,10 @@ export class SessionArchive {
     }
     const { rows } = await this.processes(agent, sessionId)
     if (rows.some(row => row.pid)) throw new MegachatError('archiveLive')
+    if (agent === 'junie') {
+      await writeJunieArchived({ path: record.path, archive: true }, this.fs)
+      return (await junieArchivedState(record.path, this.fs)) ? 'metadata' : 'pending'
+    }
     await writeTitle({ agent, path: record.path, sessionId, archive: true, title: record.title, now: this.clock.now() }, this.fs)
     return (await titleState(agent, record.path, this.fs))?.archived ? 'title' : 'pending'
   }
@@ -423,6 +462,10 @@ export class SessionArchive {
       try {
         if (item.agent === 'codex') {
           await this.codex(['unarchive', item.sessionId])
+        }
+        else if (item.agent === 'junie') {
+          if (!await junieArchivedState(record.path, this.fs)) { refuse(item, message('archive.skipped.notArchived')); continue }
+          await writeJunieArchived({ path: record.path, archive: false }, this.fs)
         }
         else {
           const state = await titleState(item.agent, record.path, this.fs).catch(() => undefined)
@@ -479,6 +522,10 @@ async function readFacts(fs, source, path) {
         const call = entry.text.split('\n').find(part => EDIT_CALL.test(part)) ?? ''
         for (const [, name] of call.matchAll(EDIT_PATH)) { try { files.add(JSON.parse(`"${name}"`)) } catch { files.add(name) } }
         for (const [, name] of entry.text.matchAll(PATCH_PATH)) files.add(name.trim())
+        const junieFiles = entry.text.split('\n').find(part => JUNIE_FILES.test(part))
+        if (junieFiles) {
+          for (const name of JUNIE_FILES.exec(junieFiles)[1].split(',').map(part => part.trim()).filter(part => part && part !== 'edit')) files.add(name)
+        }
       }
     }
   }

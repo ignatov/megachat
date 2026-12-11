@@ -8,6 +8,7 @@ import { zstdCompressSync } from 'node:zlib'
 import { stopPermission } from '../src/AcpBridge.mjs'
 import { AgentStop } from '../src/AgentStop.mjs'
 import { ClaudeSessionSource } from '../src/ClaudeSessionSource.mjs'
+import { JunieSessionSource } from '../src/JunieSessionSource.mjs'
 import { message } from '../src/messages.mjs'
 import { PiSessionSource } from '../src/PiSessionSource.mjs'
 import { ARCHIVED_TITLE_PREFIX, archivedTitle, SessionArchive } from '../src/SessionArchive.mjs'
@@ -62,11 +63,13 @@ async function rig({ processes = BASE(), sessions = {}, git = async () => '', co
   await mkdir(directory)
   const claude = new ClaudeSessionSource({ home, environment: {} })
   const pi = new PiSessionSource({ home, environment: {} })
-  const sources = { claude, pi, codex: new CodexSessionSource({ home, environment: {} }) }
+  const junie = new JunieSessionSource({ home, environment: {} })
+  const sources = { claude, pi, codex: new CodexSessionSource({ home, environment: {} }), junie }
   const records = new Map()
   const context = { home, directory, signals: [], stubborn: new Set(), commands: [], table: undefined, turn: undefined }
   const add = async (agent, id, { text, cwd = '/work/json', title, step = 'end', age = 48 * 3600000, path } = {}) => {
-    const file = path ?? (agent === 'pi' ? join(home, '.pi', 'agent', 'sessions', '--work-json--', `2026-11-10T10-00-00-000Z_${id}.jsonl`) : claude.pathOf(cwd, id))
+    const file = path ?? (agent === 'pi' ? join(home, '.pi', 'agent', 'sessions', '--work-json--', `2026-11-10T10-00-00-000Z_${id}.jsonl`)
+      : agent === 'junie' ? join(home, '.junie', 'sessions', id, 'events.jsonl') : claude.pathOf(cwd, id))
     await mkdir(join(file, '..'), { recursive: true })
     await writeFile(file, text)
     records.set(`${agent}:${id}`, { path: file, agent, sessionId: id, nameId: id, cwd, title, step, startedAt: START, mtimeMs: NOW - age })
@@ -470,4 +473,59 @@ test('the state of Air is unknown without a store of Air', async () => {
   await context.add('claude', IDS.one, { text: claudeLog(IDS.one), title: 'Old' })
   const row = await archiveOne(context, IDS.one)
   assert.equal(row.air, 'unknown')
+})
+
+test('a Junie session archives via session_metadata.json, preserves existing metadata, checks Air, and restores cleanly', async () => {
+  const context = await rig()
+  const id = 'session-261211-120000-jn01'
+  const junieLog = [
+    line({ kind: 'UserPromptEvent', requestId: 'p1', prompt: 'Fix IJAI-9999 in src/app.mjs', timestampMs: START }),
+    line({ kind: 'SessionA2uxEvent', timestampMs: START + 1000, event: { state: 'IN_PROGRESS', agentEvent: {
+      kind: 'FileChangesBlockUpdatedEvent', stepId: 's1', status: 'IN_PROGRESS', changes: [{ relativePath: 'src/app.mjs' }],
+    } } }),
+    line({ kind: 'SessionA2uxEvent', timestampMs: START + 2000, event: { state: 'IN_PROGRESS', agentEvent: {
+      kind: 'ResultBlockUpdatedEvent', stepId: 's2', result: 'Fixed IJAI-9999.',
+    } } }),
+    line({ kind: 'TaskState', state: 'COMPLETED', timestampMs: START + 3000 }),
+  ].join('')
+  const eventsPath = await context.add('junie', id, { text: junieLog, title: 'Fix IJAI-9999' })
+  const metaPath = join(eventsPath, '..', 'session_metadata.json')
+  await writeFile(metaPath, JSON.stringify({ explicitTitle: 'Custom Junie Title', forkedFrom: 'session-parent-0' }))
+  // Air thread with namespaceId: "junie" and archived: false -> still shown, and Megachat never modifies Air's store.
+  const airDir = join(context.home, 'caches', 'IntelliJIdea2027.1', 'acp', 'projects', 'cccc3333', 'threads', 'local%3Ajunie-1')
+  await mkdir(airDir, { recursive: true })
+  await writeFile(join(context.home, 'caches', 'IntelliJIdea2027.1', 'acp', 'projects', 'cccc3333', 'store.json'),
+    JSON.stringify({ schemaVersion: 1, projectDirectory: '/work/json' }))
+  await writeFile(join(airDir, 'summary.json'),
+    JSON.stringify({ schemaVersion: 12, threadId: 'local:junie-1', association: { namespaceId: 'junie', agentSessionId: id }, archived: false }))
+
+  const { result, request } = await answered(context, { action: 'archive', sessions: [item('junie', id)] })
+  assert.match(stopPermission(request).toolCall.rawInput.command, /Junie/)
+  assert.equal(result.outcome, 'archived')
+  assert.equal(result.archived[0].hidden, 'metadata')
+  assert.equal(result.archived[0].resume, `junie junie://sessions/${id}`)
+  assert.equal(result.archived[0].air, 'still shown')
+  assert.match(result.archived[0].airHint, /press Done in Air/)
+  // Existing fields in session_metadata.json are preserved alongside archived: true.
+  const savedMeta = JSON.parse(await readFile(metaPath, 'utf8'))
+  assert.deepEqual(savedMeta, { explicitTitle: 'Custom Junie Title', forkedFrom: 'session-parent-0', archived: true })
+  // Card search & list include the Junie card with extracted ticket and file.
+  const found = await context.archive.call({ action: 'search', query: 'IJAI-9999' })
+  assert.equal(found.cards.length, 1)
+  assert.deepEqual([found.cards[0].agent, found.cards[0].sessionId, found.cards[0].air], ['junie', id, 'still shown'])
+  assert.deepEqual(found.cards[0].files, ['src/app.mjs'])
+  assert.equal(found.cards[0].resume.command, `junie junie://sessions/${id}`)
+  // Archiving again skips because session_metadata.json already has archived: true.
+  const again = await context.archive.call({ action: 'archive', sessions: [item('junie', id)] })
+  assert.equal(again.outcome, 'none')
+  assert.equal(again.skipped.length, 1)
+  // Restoring sets archived: false and preserves explicitTitle/forkedFrom.
+  const restored = await context.archive.call({ action: 'restore', sessions: [item('junie', id)] })
+  assert.equal(restored.restored.length, 1)
+  assert.equal(restored.restored[0].resume, `junie junie://sessions/${id}`)
+  assert.deepEqual(JSON.parse(await readFile(metaPath, 'utf8')), { explicitTitle: 'Custom Junie Title', forkedFrom: 'session-parent-0', archived: false })
+  // Restoring again refuses as not archived.
+  const restoredAgain = await context.archive.call({ action: 'restore', sessions: [item('junie', id)] })
+  assert.equal(restoredAgain.restored.length, 0)
+  assert.equal(restoredAgain.refused.length, 1)
 })

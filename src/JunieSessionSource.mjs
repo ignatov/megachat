@@ -50,6 +50,7 @@ function parseAgentEvent(ae, line, timestamp, meta) {
     return { meta }
   }
   if (ae.kind === 'AgentThoughtBlockUpdatedEvent') return { meta, step: 'open' }
+  if (ae.kind === 'AskAsyncRequestUpdatedEvent') return { meta, step: 'reply' }
   if (ae.kind === 'ResultBlockUpdatedEvent') {
     const key = stepId ? `result:${stepId}` : lineKey(line)
     const entry = entryOf(key, 'assistant', undefined, timestamp, [typeof ae.result === 'string' ? ae.result : ''])
@@ -160,6 +161,10 @@ export class JunieSessionSource {
 
   nameId(path) { return basename(dirname(path)) }
 
+  pathOf(_cwd, sessionId) {
+    return /^[^/\\]+$/.test(String(sessionId)) ? join(this.root, String(sessionId), 'events.jsonl') : undefined
+  }
+
   /** The path of a Junie session does not encode its project directory, so each session file is a candidate. */
   async files(_directories, fs) { return this.all(fs) }
 
@@ -211,7 +216,9 @@ export class JunieSessionSource {
     if (value.kind === 'TaskState') return TURN_END.has(value.state) ? { meta, step: 'end' } : { meta }
     if (value.kind === 'CancelAgentEvent') return { meta, step: 'end' }
     if (value.kind === 'SessionA2uxEvent' && value.event?.agentEvent && typeof value.event.agentEvent === 'object') {
-      return parseAgentEvent(value.event.agentEvent, line, timestamp, meta)
+      const parsed = parseAgentEvent(value.event.agentEvent, line, timestamp, meta)
+      if (!parsed.step && value.event.state === 'INPUT_REQUIRED') parsed.step = 'reply'
+      return parsed
     }
     return { meta }
   }
