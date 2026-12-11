@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { ClaudeSessionHistoryService } from './ClaudeSessionHistoryService.mjs'
 import { CodexSessionHistoryService } from './CodexSessionHistoryService.mjs'
+import { JunieSessionHistoryService } from './JunieSessionHistoryService.mjs'
 import { message, requireCondition } from './messages.mjs'
 import { listedDirectory } from './ProjectDirectories.mjs'
 import { newestPage } from './SessionTail.mjs'
@@ -35,7 +36,7 @@ export const NEWEST_MAX_LIMIT = 100
  * short for the index.
  */
 export class SessionHistoryService {
-  constructor(state, providers = { claude: new ClaudeSessionHistoryService(), codex: new CodexSessionHistoryService() }, index = undefined) {
+  constructor(state, providers = { claude: new ClaudeSessionHistoryService(), codex: new CodexSessionHistoryService(), junie: new JunieSessionHistoryService() }, index = undefined) {
     this.state = state
     this.providers = providers
     this.index = index

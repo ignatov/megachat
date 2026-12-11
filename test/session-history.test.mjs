@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { SessionHistoryService } from '../src/SessionHistoryService.mjs'
 import { CodexSessionHistoryService } from '../src/CodexSessionHistoryService.mjs'
+import { JunieSessionHistoryService } from '../src/JunieSessionHistoryService.mjs'
 import { DaemonServer } from '../src/DaemonServer.mjs'
 import { message } from '../src/messages.mjs'
 import { KnownSecrets } from '../src/SessionText.mjs'
@@ -172,4 +173,81 @@ test('a search and a read of a live provider remove the exact values that the da
   assert.deepEqual([read.session.title, read.entries[0].text], [`Check ${marker}`, text])
   const [page] = (await service.search({ cwd, agent: 'claude', query: 'Juniper' })).pages
   assert.deepEqual([page.matches[0].title, page.matches[0].text], [`Check ${marker}`, text])
+})
+
+test('Junie live history lists, searches, paginates, deduplicates, and serves child MCP requests', { timeout: 10000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'megachat-junie-history-')))
+  t.after(() => rm(root, { force: true, recursive: true }))
+  const junieHome = join(root, 'junie-home')
+  const cwd = join(root, 'project')
+  const sub = join(cwd, 'sub')
+  const other = join(root, 'other')
+  for (const dir of [junieHome, cwd, sub, other]) await mkdir(dir, { recursive: true })
+  const sessionsRoot = join(junieHome, 'sessions')
+  await mkdir(sessionsRoot, { recursive: true })
+
+  // Create 12 sessions in cwd/sub (for list pagination) and 1 in other.
+  for (let i = 0; i < 12; i++) {
+    const id = `session-j-${String(i).padStart(2, '0')}`
+    const dir = join(sessionsRoot, id)
+    await mkdir(dir, { recursive: true })
+    const updatedAt = 1796900000000 + i * 1000
+    await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: id, projectDir: i === 11 ? sub : cwd, taskName: `Task ${i}`, createdAt: updatedAt - 500, updatedAt }))
+    if (i === 11) {
+      await writeFile(join(dir, 'session_metadata.json'), JSON.stringify({ explicitTitle: 'Pinned Junie Title', archived: true }))
+      const events = []
+      for (let m = 0; m < 22; m++) {
+        events.push({ kind: 'UserPromptEvent', requestId: `req-${m}`, prompt: m === 21 ? `${'a'.repeat(3000)}The Juniper marker.` : `Prompt ${m}`, timestampMs: updatedAt + m })
+      }
+      // Duplicate replay of req-0 must be deduplicated.
+      events.push({ kind: 'UserPromptEvent', requestId: 'req-0', prompt: 'Prompt 0', timestampMs: updatedAt })
+      events.push({ kind: 'SessionA2uxEvent', timestampMs: updatedAt + 30, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'res-1', result: 'Final Junie reply.' } } })
+      events.push({ kind: 'SessionA2uxEvent', timestampMs: updatedAt + 31, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'res-1', result: 'Final Junie reply.' } } })
+      await writeFile(join(dir, 'events.jsonl'), events.map(e => `${JSON.stringify(e)}\n`).join(''))
+    }
+    else {
+      await writeFile(join(dir, 'events.jsonl'), `${JSON.stringify({ kind: 'UserPromptEvent', requestId: `r-${i}`, prompt: `Message ${i}`, timestampMs: updatedAt })}\n`)
+    }
+  }
+  await mkdir(join(sessionsRoot, 'session-other'), { recursive: true })
+  await writeFile(join(sessionsRoot, 'session-other', 'summary.json'), JSON.stringify({ sessionId: 'session-other', projectDir: other, taskName: 'Other' }))
+
+  const junie = new JunieSessionHistoryService({ environment: { JUNIE_HOME: junieHome } })
+  const list1 = await junie.list(cwd, null)
+  assert.equal(list1.sessions.length, 10)
+  assert.equal(list1.sessions[0].sessionId, 'session-j-11')
+  assert.equal(list1.sessions[0].title, 'Pinned Junie Title')
+  assert.equal(list1.sessions[0].archived, true)
+  const list2 = await junie.list(cwd, list1.nextCursor)
+  assert.equal(list2.sessions.length, 2)
+  assert.equal(list2.nextCursor, null)
+
+  const read1 = await junie.read(cwd, 'session-j-11', null)
+  assert.equal(read1.entries.length, 20)
+  const read2 = await junie.read(cwd, 'session-j-11', read1.nextCursor)
+  assert.equal(read2.entries.length, 3)
+  assert.equal(read2.entries[2].text, 'Final Junie reply.')
+  assert.equal(read2.nextCursor, null)
+  await assert.rejects(junie.read(cwd, 'session-other', null), { code: 'missing' })
+
+  const state = { snapshot: async () => ({ workspaces: [cwd] }) }
+  const service = new SessionHistoryService(state, { claude: new HistoryFixture(cwd, 'c1', []), junie })
+  const search = await service.search({ cwd, agent: 'junie', query: 'Juniper' })
+  assert.equal(search.pages[0].agent, 'junie')
+  assert.equal(search.pages[0].matches[0].sessionId, 'session-j-11')
+  assert.equal(search.pages[0].matches[0].truncated, true)
+  assert.ok(search.pages[0].matches[0].textOffset > 0)
+
+  const server = new DaemonServer({ sessions: service })
+  await server.listen()
+  const config = server.historyConfiguration()
+  const client = new Client({ name: 'child-junie-test', version: '1' })
+  t.after(async () => { await client.close(); await server.close() })
+  await client.connect(new StreamableHTTPClientTransport(new URL(config.url), {
+    requestInit: { headers: Object.fromEntries(config.headers.map(header => [header.name, header.value])) },
+  }))
+  const mcpSearch = JSON.parse((await client.callTool({ name: 'sessions', arguments: { cwd, agent: 'junie', query: 'Juniper' } })).content[0].text)
+  assert.equal(mcpSearch.pages[0].matches[0].sessionId, 'session-j-11')
+  const mcpRead = JSON.parse((await client.callTool({ name: 'session_history', arguments: { cwd, agent: 'junie', sessionId: 'session-j-11', query: 'Final' } })).content[0].text)
+  assert.ok(mcpRead.nextCursor)
 })

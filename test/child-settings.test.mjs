@@ -9,6 +9,7 @@ import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { MemoryStorage } from '@earendil-works/pi-durable'
 import { AcpRunService } from '../src/AcpRunService.mjs'
+import { JunieSessionHistoryService } from '../src/JunieSessionHistoryService.mjs'
 import { message } from '../src/messages.mjs'
 import { terminalStates } from '../src/MegachatState.mjs'
 import { RULES_LIMIT } from '../src/PiChild.mjs'
@@ -23,6 +24,7 @@ const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args), { st
  * service.
  */
 async function fixture(t, values, configuration, options = {}) {
+  const { sessionProviders = {}, ...runOptions } = options
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'megachat-children-')))
   t.after(() => rm(directory, { force: true, recursive: true }))
   const settingsPath = join(directory, 'settings.json')
@@ -35,7 +37,7 @@ async function fixture(t, values, configuration, options = {}) {
   const models = createModels()
   models.setProvider(fake.provider)
   const model = fake.getModel()
-  const service = await PiMegachatService.open(new MemoryStorage(), models, { provider: model.provider, modelId: model.id }, {},
+  const service = await PiMegachatService.open(new MemoryStorage(), models, { provider: model.provider, modelId: model.id }, sessionProviders,
     { settingsPath, memoryPath: join(directory, 'memory.md'), keepAlive: { enabled: false } })
   await service.state.addWorkspace(cwd)
   const launched = []
@@ -45,7 +47,7 @@ async function fixture(t, values, configuration, options = {}) {
   } },
     { args: [fileURLToPath(new URL('./fake-acp.mjs', import.meta.url))], childRules: cwd => service.childRules(cwd),
       // The fake agent stays alive after a refusal, as the adapters do, so the wait for its error output is short here.
-      settings: cwd => service.settings.values(cwd), errorOutputWaitMs: 100, ...options })
+      settings: cwd => service.settings.values(cwd), errorOutputWaitMs: 100, ...runOptions })
   await children.start()
   await service.resume()
   t.after(async () => { await children.close(); await service.close() })
@@ -521,4 +523,26 @@ test('a Junie effort that the model does not allow fails the run before the prom
   assert.deepEqual([runs[1].status, runs[1].autoResume, runs[1].error], ['interrupted', false, message('error.childJunieEffort', 'xhigh', 'gemini-4-argon')])
   assert.deepEqual((await configs()).slice(1), ['model=v1:13:proxy:central:gemini-4-argon before the prompt', 'effort=xhigh before the prompt'])
   await assert.rejects(prompts(), { code: 'ENOENT' })
+})
+
+test('agents_resume continues an existing foreign Junie session, preserves it in the session list, and applies junieModel and junieEffort', { timeout: 20000 }, async t => {
+  const junieHome = await realpath(await mkdtemp(join(tmpdir(), 'megachat-junie-resume-')))
+  t.after(() => rm(junieHome, { force: true, recursive: true }))
+  const env = { ...process.env, FAKE_ACP_MODEL_OPTIONS: 'mix.normal,v1:13:proxy:central:gemini-4-neon', FAKE_ACP_EFFORTS: JUNIE_EFFORTS }
+  const { cwd, turn, launched, configs } = await fixture(t, { 'children.junieModel': 'gemini-4-neon', 'children.junieEffort': 'high' },
+    { childLaunch: async () => ({ env }) },
+    { sessionProviders: { junie: new JunieSessionHistoryService({ environment: { JUNIE_HOME: junieHome } }) } })
+  const sessionId = 'session-foreign-junie-1'
+  const dir = join(junieHome, 'sessions', sessionId)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId, projectDir: cwd, taskName: 'Foreign Junie task', createdAt: 1796900000000, updatedAt: 1796900005000 }))
+  await writeFile(join(dir, 'events.jsonl'), `${JSON.stringify({ kind: 'UserPromptEvent', requestId: 'p1', prompt: 'Earlier work', timestampMs: 1796900001000 })}\n`)
+  const state = await turn('resume', call('agents_resume', { cwd, agent: 'junie', sessionId, prompt: 'Continue foreign work', title: 'Continue Junie' }),
+    fauxAssistantMessage('Resumed.'))
+  const [run] = Object.values(state.runs)
+  assert.deepEqual([run.agent, run.status, run.providerSessionId, run.serviceSession], ['junie', 'completed', sessionId, false])
+  assert.deepEqual(launched, ['junie'])
+  const request = JSON.parse(await readFile(join(cwd, 'session-request.json'), 'utf8'))
+  assert.deepEqual([request.operation, request.sessionId], ['load', sessionId])
+  assert.deepEqual(await configs(), ['model=v1:13:proxy:central:gemini-4-neon before the prompt', 'effort=high before the prompt'])
 })

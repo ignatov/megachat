@@ -852,3 +852,30 @@ test('after the consent goes off, the live table reads no file, and a call in pr
     [undefined, undefined, undefined])
   assert.deepEqual(fs.calls, [])
 })
+
+test('agents_session_history with order newest reads a Junie session from the end of its log', async t => {
+  const home = await temporary(t)
+  const dir = join(home, '.junie', 'sessions', 'session-junie-tail')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: 'session-junie-tail', projectDir: '/work/junie', taskName: 'Junie tail task', createdAt: NOW - HOUR, updatedAt: NOW - MINUTE }))
+  const eventsPath = join(dir, 'events.jsonl')
+  const lines = [
+    { kind: 'UserPromptEvent', requestId: 'p1', prompt: 'First prompt', timestampMs: NOW - 3000 },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 2000, event: { agentEvent: { kind: 'TerminalBlockUpdatedEvent', stepId: 't1', status: 'COMPLETED', command: 'echo ok', output: 'ok' } } },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 1000, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r1', result: 'Done tail' } } },
+  ]
+  await writeFile(eventsPath, lines.map(line => `${JSON.stringify(line)}\n`).join(''))
+  await utimes(eventsPath, new Date(NOW - MINUTE), new Date(NOW - MINUTE))
+  const { catalog } = await catalogOf(t, home)
+  const sessions = new SessionHistoryService(fakeState(), {}, { logs: catalog })
+  const page = await sessions.readNewest({ agent: 'junie', sessionId: 'session-junie-tail', limit: 2 })
+  assert.equal(page.agent, 'junie')
+  assert.equal(page.order, 'newest')
+  assert.equal(page.session.title, 'Junie tail task')
+  assert.equal(page.session.cwd, '/work/junie')
+  assert.deepEqual(page.entries.map(entry => [entry.role, entry.text]), [['tool', '$ echo ok\nok'], ['assistant', 'Done tail']])
+  assert.ok(page.nextCursor)
+  const older = await sessions.readNewest({ agent: 'junie', sessionId: 'session-junie-tail', cursor: page.nextCursor, limit: 2 })
+  assert.deepEqual(older.entries.map(entry => [entry.role, entry.text]), [['user', 'First prompt']])
+  assert.equal(older.nextCursor, null)
+})
