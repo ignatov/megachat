@@ -449,7 +449,7 @@ runs, else at the end of the current turn. No setting needs a restart.
 | `children.push` | `ask` | | Whether a child may push: `allow`, `ask` or `deny`. |
 | `children.daemonRestart` | `ask` | | Whether a child may restart or stop the Megachat daemon: `allow`, `ask` or `deny`. |
 | `children.timeoutMinutes` | `240` | | The time limit of a child run in minutes, from `0` to `1440`. `0` gives no limit. A run keeps the limit of its start. The wait for a permission request does not count. |
-| `children.showInProject` | `true` | | With `true`, a new Claude or Codex child session shows in the session list of its project in Air. With `false`, Air shows it only in the Service Sessions group. A session keeps the choice of its first run. |
+| `children.showInProject` | `true` | | With `true`, a new Claude, Codex or Junie child session shows in the session list of its project in Air. With `false`, Air shows it only in the Service Sessions group. A session keeps the choice of its first run. |
 | `projects.newRoot` | `~/src` | | The directory where a new project without a named location goes. |
 | `budget.dailyUsd` | `0` | | The daily spend limit of the main agent and the pi children in USD, with one warning on each day. `0` is no limit. |
 | `memory.characters` | `4000` | | The cap of the size of `memory.md` in characters, from `1000` to `20000`. Above it, the main agent cannot add an entry. |
@@ -570,8 +570,10 @@ effort, the task fails before it starts. `inherit`, the default, sends no effort
 Megachat reads Junie sessions from `~/.junie/sessions` (or `$JUNIE_HOME/sessions`). `agents_sessions` and
 `agents_session_history` search and read Junie sessions live when `sessions.index` is off, and from the local index
 when `sessions.index` is on. `agents_resume` continues an existing Junie session with `session/load`, keeps the session
-in the session list, and applies `children.junieModel` and `children.junieEffort`. A Junie child session gets no service
-record of Air, and its row does not open the session in Air. `agents_running` and `agents_archive` do not know Junie.
+in the session list, and applies `children.junieModel` and `children.junieEffort`. `agents_running`, `agents_stop` and
+`sessions.notes` include running Junie sessions, `agents_archive` archives and restores Junie sessions through
+`session_metadata.json` (`archived: true`/`false`), and `children.showInProject` controls Air service-session records
+(`_session/service/record`) and task-session links for Junie children.
 
 ### Gemini 4 Neon
 
@@ -861,7 +863,7 @@ added", the agent takes the directory with the newest `addedAt`.
 ## The sessions that run on the machine
 
 Ask the agent "what is running now?". The main agent calls its tool `agents_running` and answers in the chat. The tool
-lists the running sessions of Claude Code, Codex, pi and OpenCode on the machine, from a terminal, an IDE or Megachat.
+lists the running sessions of Claude Code, Codex, pi, OpenCode and Junie on the machine, from a terminal, an IDE or Megachat.
 It reads the process table with one `ps` call, and the working directory and the open session logs of each new
 session with one `lsof` call. It changes nothing. Each session has its agent, its project,
 its start time, its owner (the terminal, the multiplexer, the IDE or Megachat) and a state:
@@ -982,10 +984,11 @@ The tool needs the setting `sessions.index` on. Megachat archives as Air does, s
   tool or has a Megachat run is refused. Uncommitted files, unpushed commits, another session in the same directory and
   a last activity less than 1 hour ago give a warning in the dialog.
 - **The hide.** When no process of the session runs, Megachat writes the records that Air writes for Done: for Claude
-  Code a `custom-title` and an `agent-name` line with the title `[archived] <title>`, for pi a `session_info` line, and for
-  Codex it runs `codex archive`. Air then shows the session as Done. A session that you archived in Air counts as
-  archived in Megachat, and `restore` brings it back with the title records that Air writes for Reopen, or with
-  `codex unarchive`. The tool never writes while a process of the session runs.
+  Code a `custom-title` and an `agent-name` line with the title `[archived] <title>`, for pi a `session_info` line, for
+  Codex it runs `codex archive`, and for Junie it sets `archived: true` in `session_metadata.json`. Air then shows the
+  session as Done. A session that you archived in Air counts as archived in Megachat, and `restore` brings it back with
+  the title records that Air writes for Reopen, with `codex unarchive`, or by setting `archived: false` in Junie's
+  `session_metadata.json`. The tool never writes while a process of the session runs.
 
 `list` and `search` give the cards, also after a restore. A card is never deleted. Air can keep its own state for a
 session that it ran and that you reopened in Air. Such a row can stay active in Air after an archive of Megachat.

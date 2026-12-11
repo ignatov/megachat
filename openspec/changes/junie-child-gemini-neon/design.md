@@ -68,9 +68,11 @@ reasoning.
 
 ### The state
 
-A run has the agent `junie`. `serviceSession` is `false` for a Junie run, so `_session/service/record` gets no Junie
-session. `settings.json` gets the key `children.junieModel`, global or for a project. An older file has no key, so the
-default `gemini-4-neon` applies, and an older build ignores the key and keeps it.
+A run has the agent `junie`. `serviceSession` follows `children.showInProject` for a new Junie child (and stays `false`
+for `agents_resume`), so `_session/service/record` and `asyncTaskSessions` (`rowSession`) send `{ agentId: "junie",
+sessionId, cwd }` to Air, matching Air's `DefaultAgentSessionNamespaceResolver` (`namespaceId: "junie"`).
+`settings.json` gets the key `children.junieModel`, global or for a project. An older file has no key, so the default
+`gemini-4-neon` applies, and an older build ignores the key and keeps it.
 
 ### Junie sessions on disk
 
@@ -83,6 +85,15 @@ result blocks with the same `stepId`, so entries are keyed by `requestId` and `s
 both live reads (`JunieSessionHistoryService`) and `sessions.sqlite`. `agents_resume` validates the session through
 `SessionHistoryService.read`, admits a `junie` run with `serviceSession: false`, and lets `AcpRunService` call
 `session/load` and apply `children.junieModel` and `children.junieEffort`.
+
+### Junie running sessions and archiving
+
+`AgentProcesses` recognizes the `junie` binary (`junie.app/Contents/MacOS/junie` and `/junie/` scripts) across terminal,
+IDE, Megachat child and orphan parent chains, while `bin/junie` stays passive as a Megachat script. `JunieSessionSource`
+provides `pathOf` for immediate log lookup and maps `AskAsyncRequestUpdatedEvent` (`INPUT_REQUIRED`) to a finished-turn
+step (`waiting_for_user`). `SessionArchive` supports `agent=junie` by atomically updating `archived` in sibling
+`session_metadata.json` while preserving `explicitTitle` and `forkedFrom`, generating `junie junie://sessions/<id>` as
+the resume command, and checking Air threads read-only via `AirStore` (`namespaceId: "junie"`).
 
 ### Through a disconnect and a restart
 
