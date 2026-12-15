@@ -269,3 +269,20 @@ Tests: `test/launch.test.mjs`
 #### Scenario: The variables of a Codex child
 - **WHEN** the daemon has `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, `CODEX_HOME`, `OPENAI_API_KEY`, `MEGACHAT_HOME`, `ANTHROPIC_API_KEY` and `CLAUDE_CONFIG_DIR`
 - **THEN** the Codex child and the Codex history get the first four with their values, and no `ANTHROPIC_*`, `CLAUDE_*` or `MEGACHAT_*` variable other than `MEGACHAT_CODEX_ARGS`
+
+### Requirement: Air CLI and Central CLI selection
+Megachat MUST prefer `~/.local/bin/air` over `~/.local/bin/central` and pick `agents run` for version 3 or later and `run` for earlier versions. When the first command is absent, fails or belongs to another tool, Megachat MUST fall back to the next candidate. When a command rejects the subcommand name, Megachat MUST try the alternate syntax. It MUST recheck the candidates when a file changes on disk.
+
+Tests: `test/launch.test.mjs`
+
+#### Scenario: Air CLI 3.2.0 with the Central rename stub
+- **WHEN** `air` reports `air 3.2.0` and `central` is the rename stub that exits with the code 2
+- **THEN** Megachat runs `air agents run pi`, `air agents run codex --`, `air agents run junie -- --acp=true` and `air agents run codex -- app-server --listen stdio://`
+
+#### Scenario: Missing or broken Air CLI with a working Central CLI
+- **WHEN** `air` is absent, is not executable, prints invalid JSON, belongs to another tool or exits with the code 1, and `central` reports `central 2.5.0`
+- **THEN** Megachat falls back to `central run pi` and `central run codex --`
+
+#### Scenario: Alternate subcommand syntax and live upgrade
+- **WHEN** a command with an unknown version prints `unknown command` for `run`, or `air 3.2.0` replaces a live `central 2.5.0`
+- **THEN** Megachat tries `agents run` on the command and switches to `air` without a daemon restart

@@ -16,8 +16,12 @@ function parseCursor(cursor, valid) {
 }
 
 export class CodexSessionHistoryService {
-  /** Launches Codex through JetBrains Central like runs do unless a test supplies its own app-server. */
-  constructor(launch = () => new CentralConfigurationService().codexAppServerLaunch()) { this.launch = launch }
+  /** Launches Codex through JetBrains Air or Central like runs do unless a test supplies its own app-server. */
+  constructor(launch = async () => {
+    const configuration = new CentralConfigurationService()
+    await configuration.resolveCli()
+    return configuration.codexAppServerLaunch()
+  }) { this.launch = launch }
 
   async connection() {
     if (this.client && !this.client.closed) return this.client
