@@ -48,6 +48,10 @@ Tests: `test/install.test.mjs`
 - **WHEN** `install` runs on Linux
 - **THEN** it prints "Nobody tested Megachat on linux.", and it writes the entry
 
+#### Scenario: Air CLI 3.x with or without the Central rename stub
+- **WHEN** `install` runs on macOS with `air 3.2.0` alone or next to the Central rename stub
+- **THEN** `install` prints "Central gives a valid configuration." and exits with the code 0
+
 ### Requirement: Entry Megachat
 `install` MUST add the entry `Megachat` to `agent_servers` of `~/.jetbrains/acp.json`. The entry MUST have no `application_session` key. `MEGACHAT_ACP_CONFIG` MAY replace the path of `acp.json`. The tests set it to a temporary file.
 
@@ -237,3 +241,16 @@ Tests: `test/setup.test.mjs`
 #### Scenario: A failed install line
 - **WHEN** the install line exits with the code 3
 - **THEN** the script prints "The log is" with the path, the last lines and the hint, and exits with the code 3
+
+### Requirement: Air CLI and Central CLI in setup.sh
+`setup.sh` MUST prefer `~/.local/bin/air` over `~/.local/bin/central`, run `agents add claude-code` for version 3 or later and `add claude-code` for earlier versions, and accept an `apiKeyHelper` of either `air` or `central` in `~/.claude/settings.json`. When `air` is absent or belongs to another tool and `central` is executable, `setup.sh` MUST fall back to `~/.local/bin/central`.
+
+Tests: `test/setup.test.mjs`
+
+#### Scenario: Air CLI 3.2.0 with the Central rename stub
+- **WHEN** `~/.local/bin/air` reports `air 3.2.0` and `~/.local/bin/central` is the rename stub
+- **THEN** `setup.sh` runs `air status`, `air login`, `air agents add claude-code`, skips `agents add` on a second run, and does not run `central`
+
+#### Scenario: Unrelated air binary with a working Central CLI
+- **WHEN** `~/.local/bin/air` prints an unrelated version and `~/.local/bin/central` works
+- **THEN** `setup.sh` falls back to `~/.local/bin/central` and runs `central add claude-code`

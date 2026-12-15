@@ -619,3 +619,29 @@ test('the launcher prints the reason when Megachat fails to load, and a failed i
   assert.equal(result.code, 1)
   assert.match(result.stderr, /Megachat could not start on Node\.js .*rm -rf ~\/\.npm\/_npx.*broken copy/s)
 })
+
+test('install passes with Air CLI 3.x alongside the Central rename stub and with Air CLI 3.x alone', { timeout: 60000 }, async t => {
+  const directory = await temporary(t)
+  const { home, tools, nodes } = await fakeMachine(directory)
+  const configuration = { apiKey: 'air-key', baseUrl: 'http://127.0.0.1:9/wire/air-test' }
+  const air = join(home, '.local', 'bin', 'air')
+  await writeFile(air, `#!/bin/sh
+case "$1" in
+  --version) echo "air 3.2.0" ;;
+  agents) [ "$2 $3" = "run pi" ] && printf '%s' '${JSON.stringify({ anthropic: configuration })}' && exit 0; exit 2 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+  // Replace central with the Air 3.x rename stub.
+  await writeFile(join(home, '.local', 'bin', 'central'), '#!/bin/sh\necho "Central CLI has been renamed to Air CLI." >&2\nexit 2\n', { mode: 0o755 })
+  const path = join(directory, 'acp.json')
+  const env = { HOME: home, PATH: [nodes, tools, '/usr/bin', '/bin'].join(delimiter), [ACP_CONFIG_VARIABLE]: path }
+  const withStub = await run(['install', join(directory, 'state')], env)
+  assert.equal(withStub.code, process.platform === 'darwin' ? 0 : 1, withStub.stdout + withStub.stderr)
+  assert.ok(withStub.stdout.includes('Central gives a valid configuration.'), withStub.stdout)
+  // Remove central completely: Air CLI 3.x alone still passes.
+  await rm(join(home, '.local', 'bin', 'central'))
+  const airOnly = await run(['install', join(directory, 'state')], env)
+  assert.equal(airOnly.code, process.platform === 'darwin' ? 0 : 1, airOnly.stdout + airOnly.stderr)
+  assert.ok(airOnly.stdout.includes('Central gives a valid configuration.'), airOnly.stdout)
+})

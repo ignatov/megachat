@@ -29,6 +29,10 @@ Tests: `test/install.test.mjs`
 - **WHEN** `install` runs on Linux
 - **THEN** it prints "Nobody tested Megachat on linux.", and it writes the entry
 
+#### Scenario: Air CLI 3.x with or without the Central rename stub
+- **WHEN** `install` runs on macOS with `air 3.2.0` alone or next to the Central rename stub
+- **THEN** `install` prints "Central gives a valid configuration." and exits with the code 0
+
 ### Requirement: Last lines and exit code of install
 The last line of `install` MUST give the version of the build (see the capability `launch`) and the directory of the copy. In a copy without `.git`, a line before it MUST say that the IDE starts Megachat with `npx` and its own Node.js. The last line MUST say that the IDE uses a copy of its own.
 

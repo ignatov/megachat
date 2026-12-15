@@ -62,11 +62,11 @@ one line for each step, and stops with a message at the first step that fails:
 3. When `node` on the `PATH` is 22.19 or later, the script uses it. Else it downloads Node.js 24.22.3 from
    `nodejs.org` into a new temporary directory, checks the archive with `SHASUMS256.txt`, and uses that Node.js only
    for the install line. It uses no `sudo` and no Homebrew, and it does not remove the directory.
-4. When `~/.local/bin/central` is missing, it runs the installer of Central:
+4. When neither `~/.local/bin/air` nor `~/.local/bin/central` is executable, it runs the installer of Central:
    `curl -fsSL https://central-cli.labs.jb.gg/install.sh | bash`.
-5. When Central has no login, it runs `central login`.
-6. When `~/.claude/settings.json` has no Central entry, it runs `central add claude-code`. When that fails, a Claude
-   child uses the pi route of Central.
+5. When the Air or Central CLI has no login, it runs `air login` or `central login`.
+6. When `~/.claude/settings.json` has no Air or Central entry, it runs `air agents add claude-code` (for v3 and
+   later) or `central add claude-code`. When that fails, a Claude child uses the pi route of Central.
 7. When `~/.jetbrains/acp.json` is empty, it writes `{}` to it, because the install line refuses an empty file.
 8. It runs the install line of the next section. The exit code of the install line is the exit code of the script.
 
@@ -122,19 +122,22 @@ The machine needs:
   with its own Node.js.
 - Troubleshooting: when the install line fails with no text, read `$TMPDIR/megachat-setup.log`. A stale npx cache can
   cause such a failure. Run `rm -rf ~/.npm/_npx`, then run the setup line again.
-- The Central command at `~/.local/bin/central`, with a login: `~/.local/bin/central login`. The installer of Central
-  does not put `~/.local/bin` on the `PATH`, so each text of Megachat gives a Central command with its full path. When a
-  reply fails because of Central, the chat names the cause and the command for the next step: a missing Central command
-  (the setup line), no configuration from `central run pi`, such as after an expired login
-  (`~/.local/bin/central login`, then `~/.local/bin/central repair`), a stopped local proxy
+- The Air CLI at `~/.local/bin/air` (v3 and later, `agents run ...`) or the Central CLI at `~/.local/bin/central`
+  (`run ...`), with a login: `~/.local/bin/air login` or `~/.local/bin/central login`. Megachat prefers
+  `~/.local/bin/air` when it is present and usable, and falls back to `~/.local/bin/central` when `air` is missing,
+  fails or belongs to another tool. The installer of Central does not put `~/.local/bin` on the `PATH`, so each text of
+  Megachat gives a Central command with its full path. When a reply fails because of Central, the chat names the cause
+  and the command for the next step: a missing Air/Central command (the setup line), no configuration from `pi`, such as
+  after an expired login (`~/.local/bin/central login`, then `~/.local/bin/central repair`), a stopped local proxy
   (`~/.local/bin/central proxy start` or `~/.local/bin/central repair`), no response (check the network, or
   `~/.local/bin/central repair`), and a refused request (`~/.local/bin/central login`). Another model error, such as the
   HTTP status 429 or 529, gives "The model did not answer. Send the message again."
-- Optional: the Central entry of Claude Code in `~/.claude/settings.json`: `~/.local/bin/central add claude-code`. A
-  Claude child takes its key from it when it is there. Else a Claude child takes the key of the main agent, from
-  `central run pi`, and Central counts its requests as requests of pi. `central add claude-code` works also without
-  Claude Code. Its key helper calls `central` by its bare name, so Megachat puts the directory of
-  `~/.local/bin/central` on the `PATH` of the helper and of each child.
+- Optional: the Air or Central entry of Claude Code in `~/.claude/settings.json`: `~/.local/bin/air agents add claude-code`
+  or `~/.local/bin/central add claude-code`. A Claude child takes its key from it when it is there. Else a Claude child
+  takes the key of the main agent, from `air agents run pi` or `central run pi`, and Central counts its requests as
+  requests of pi. `add claude-code` works also without Claude Code. Its key helper calls `air` or `central` by its bare
+  name, so Megachat puts the directories of `~/.local/bin/air` and `~/.local/bin/central` on the `PATH` of the helper
+  and of each child.
 - Optional: Claude Code at `~/.local/bin/claude`. A Claude child uses it when it is there. Else a Claude child uses
   the Claude Code that npm installed with Megachat.
 - Optional: the Codex command, `codex`, on the `PATH`. A Codex child and the Codex history use it when it is there.

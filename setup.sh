@@ -80,7 +80,44 @@ download_node() {
   say "The checksum of $archive is correct."
 }
 
-# Gives 0 when `central status` shows a login. Without a login, `central status` exits with 0, and a line of its
+# Selects Air CLI (~/.local/bin/air) when present and usable, else falls back to Central CLI (~/.local/bin/central).
+# Sets CENTRAL to the chosen path and CLI_ADD_SUBCOMMAND to "agents add" (v3+) or "add" (v1/v2). Gives 1 when neither
+# command is executable. Does not probe `central --version` when only `central` exists.
+select_cli() {
+  local air="$HOME/.local/bin/air"
+  local central="$HOME/.local/bin/central"
+  local version major
+  CENTRAL=""
+  CLI_ADD_SUBCOMMAND="add"
+  if [ -x "$air" ]; then
+    version=$("$air" --version </dev/null 2>/dev/null) || version=""
+    major=$(printf '%s\n' "$version" | awk 'NR == 1 {
+      line = tolower($0)
+      sub(/^jetbrains[[:space:]]+/, "", line)
+      if (match(line, /^(air|central)([[:space:]]+cli)?([[:space:]]+version)?[[:space:]]+v?[0-9]+\.[0-9]+/)) {
+        s = substr(line, RSTART, RLENGTH)
+        sub(/^.*[[:space:]]v?/, "", s)
+        sub(/\..*$/, "", s)
+        print s
+      }
+    }')
+    if [ -n "$major" ] || [ ! -x "$central" ]; then
+      CENTRAL="$air"
+      if [ -z "$major" ] || [ "$major" -ge 3 ]; then
+        CLI_ADD_SUBCOMMAND="agents add"
+      fi
+      return 0
+    fi
+  fi
+  if [ -x "$central" ]; then
+    CENTRAL="$central"
+    CLI_ADD_SUBCOMMAND="add"
+    return 0
+  fi
+  return 1
+}
+
+# Gives 0 when `central status` or `air status` shows a login. Without a login, status exits with 0, and a line of its
 # output has "Auth" and "not connected".
 central_has_login() {
   local status
@@ -91,13 +128,13 @@ central_has_login() {
   return 0
 }
 
-# Gives 0 when ~/.claude/settings.json has the Central entry of Claude Code: a key helper that calls central, and a
-# base URL. `central add claude-code` writes the file and a backup at each run, so the script runs it only without
-# the entry.
+# Gives 0 when ~/.claude/settings.json has the Air or Central entry of Claude Code: a key helper that calls air or
+# central, and a base URL. `add claude-code` writes the file and a backup at each run, so the script runs it only
+# without the entry.
 claude_entry_present() {
   local settings="$HOME/.claude/settings.json"
   [ -f "$settings" ] || return 1
-  grep -q '"apiKeyHelper"[[:space:]]*:[[:space:]]*"[^"]*central' "$settings" || return 1
+  grep -qE '"apiKeyHelper"[[:space:]]*:[[:space:]]*"[^"]*(central|air)' "$settings" || return 1
   grep -q '"ANTHROPIC_BASE_URL"' "$settings"
 }
 
@@ -130,12 +167,11 @@ main() {
     npx_path="$NODE_BIN:$PATH"
   fi
 
-  # 4. The Central command.
-  CENTRAL="$HOME/.local/bin/central"
-  if [ ! -x "$CENTRAL" ]; then
-    say "The Central command is not at $CENTRAL. Megachat runs the installer of Central from $CENTRAL_INSTALLER."
+  # 4. The Air or Central command.
+  if ! select_cli; then
+    say "The Central command is not at $HOME/.local/bin/central. Megachat runs the installer of Central from $CENTRAL_INSTALLER."
     curl -fsSL "$CENTRAL_INSTALLER" </dev/null | bash
-    [ -x "$CENTRAL" ] || stop "The installer of Central did not install $CENTRAL. Install the JetBrains Central CLI, then run the setup line again."
+    select_cli || stop "The installer of Central did not install $HOME/.local/bin/central. Install the JetBrains Central CLI, then run the setup line again."
   fi
   say "The Central command is at $CENTRAL."
 
@@ -157,11 +193,18 @@ main() {
   # so the script changes no shell file.
   if claude_entry_present; then
     say "$HOME/.claude/settings.json has the Central entry of Claude Code."
-  elif "$CENTRAL" add claude-code </dev/null >/dev/null 2>&1; then
-    say "Central added its entry of Claude Code to $HOME/.claude/settings.json."
   else
+    if [ "$CLI_ADD_SUBCOMMAND" = "agents add" ]; then
+      "$CENTRAL" agents add claude-code </dev/null >/dev/null 2>&1
+    else
+      "$CENTRAL" add claude-code </dev/null >/dev/null 2>&1
+    fi
     code=$?
-    say "\"central add claude-code\" failed with the exit code $code. A Claude child then uses the pi route of Central. To see the reason, run \"$CENTRAL add claude-code\" in a terminal."
+    if [ "$code" -eq 0 ]; then
+      say "Central added its entry of Claude Code to $HOME/.claude/settings.json."
+    else
+      say "\"${CENTRAL##*/} $CLI_ADD_SUBCOMMAND claude-code\" failed with the exit code $code. A Claude child then uses the pi route of Central. To see the reason, run \"$CENTRAL $CLI_ADD_SUBCOMMAND claude-code\" in a terminal."
+    fi
   fi
 
   # 7. An empty acp.json. The install line refuses an empty file. The file is the same as for the install line.
