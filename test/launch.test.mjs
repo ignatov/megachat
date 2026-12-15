@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import manifest from '../package.json' with { type: 'json' }
 import { agentCommand, CentralConfigurationService, CLAUDE_ACP_VARIABLE, CODEX_ACP_VARIABLE, findJunie, JUNIE_PATH_VARIABLE, JUNIE_VARIABLE,
-  KEY_HELPER_TIMEOUT_MS } from '../src/CentralConfigurationService.mjs'
+  KEY_HELPER_TIMEOUT_MS, parseCliVersion } from '../src/CentralConfigurationService.mjs'
 import { daemonBuild, megachatVersion, needsReplacement } from '../src/MegachatBuild.mjs'
 import { message } from '../src/messages.mjs'
 import { redactSecrets } from '../src/SessionText.mjs'
@@ -588,4 +588,125 @@ test('a child agent gets the file mask of the user, the daemon keeps the mask 07
   }
   assert.equal((await stat(join(directory, 'conversation.sqlite'))).mode & 0o777, 0o600)
   assert.equal((await stat(join(directory, 'daemon', 'daemon.log'))).mode & 0o777, 0o600)
+})
+
+test('parseCliVersion recognizes Air CLI and Central CLI versions and rejects unrelated output', () => {
+  assert.deepEqual(parseCliVersion('air 3.2.0 (commit: 5f7ac758, built: 2026-12-11T14:37:42Z)\n'), { flavor: 'air', version: '3.2.0', major: 3 })
+  assert.deepEqual(parseCliVersion('air 2.9.1\n'), { flavor: 'air', version: '2.9.1', major: 2 })
+  assert.deepEqual(parseCliVersion('central 2.5.0 (commit: abc)\n'), { flavor: 'central', version: '2.5.0', major: 2 })
+  assert.deepEqual(parseCliVersion('central version 3.0.0\n'), { flavor: 'central', version: '3.0.0', major: 3 })
+  assert.deepEqual(parseCliVersion('JetBrains Air CLI v4.1\n'), { flavor: 'air', version: '4.1', major: 4 })
+  assert.equal(parseCliVersion('{"anthropic":{"apiKey":"k","baseUrl":"http://127.0.0.1:9/wire/k"}}'), undefined)
+  assert.equal(parseCliVersion('Central CLI has been renamed to Air CLI. Use air instead.'), undefined)
+  assert.equal(parseCliVersion(''), undefined)
+})
+
+test('Air CLI 3.x wins over the Central rename stub, and versions before 3.0 or broken air binaries fall back cleanly', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'megachat-cli-versions-'))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const piJson = key => JSON.stringify({ anthropic: { apiKey: key, baseUrl: `http://127.0.0.1:9/wire/${key}` } })
+  const writeExec = async (path, body, mode = 0o755) => {
+    await writeFile(path, `#!/bin/sh\n${body}\n`)
+    await chmod(path, mode)
+    return path
+  }
+  const junie = await writeExec(join(directory, 'junie'), 'exit 0')
+  const renameStub = 'echo "Central CLI has been renamed to Air CLI. Use air instead." >&2\nexit 2'
+
+  // 1. Air CLI 3.2.0 alongside the Central rename stub.
+  const air = await writeExec(join(directory, 'air'), `
+case "$1" in
+  --version) echo "air 3.2.0 (commit: abc)" ;;
+  agents) [ "$2 $3" = "run pi" ] && printf '%s' '${piJson('air-v3-key')}' && exit 0; exit 2 ;;
+  *) echo 'unknown command "'"$1"'" for "air"' >&2; exit 2 ;;
+esac`)
+  const central = await writeExec(join(directory, 'central'), renameStub)
+  const v3 = new CentralConfigurationService({ air, central, environment: { PATH: '/usr/bin', [JUNIE_VARIABLE]: junie } })
+  assert.equal((await v3.pi()).apiKey, 'air-v3-key')
+  assert.deepEqual((await v3.childLaunch('codex')).args, ['agents', 'run', 'codex', '--'])
+  assert.equal((await v3.childLaunch('codex')).command, air)
+  assert.deepEqual((await v3.childLaunch('junie')).args, ['agents', 'run', 'junie', '--', '--acp=true'])
+  assert.deepEqual(v3.codexAppServerLaunch().args, ['agents', 'run', 'codex', '--', 'app-server', '--listen', 'stdio://'])
+
+  // 2. Air CLI 3.2.0 alone (no central file on disk).
+  const airOnly = new CentralConfigurationService({ air, central: join(directory, 'absent-central'), environment: { PATH: '/usr/bin' } })
+  assert.equal((await airOnly.pi()).apiKey, 'air-v3-key')
+  assert.equal((await airOnly.childLaunch('codex')).command, air)
+
+  // 3. Central CLI 2.5.0 alone (no air file on disk).
+  const centralV2 = await writeExec(join(directory, 'central-v2'), `
+case "$1" in
+  --version) echo "central 2.5.0" ;;
+  run) [ "$2" = "pi" ] && printf '%s' '${piJson('central-v2-key')}' && exit 0; exit 2 ;;
+  *) echo 'unknown command "'"$1"'" for "central"' >&2; exit 2 ;;
+esac`)
+  const fallbackMissingAir = new CentralConfigurationService({ air: join(directory, 'absent-air'), central: centralV2, environment: { PATH: '/usr/bin' } })
+  assert.equal((await fallbackMissingAir.pi()).apiKey, 'central-v2-key')
+  assert.deepEqual([(await fallbackMissingAir.childLaunch('codex')).command, (await fallbackMissingAir.childLaunch('codex')).args],
+    [centralV2, ['run', 'codex', '--']])
+
+  // 4. Unrelated / broken air binary (such as Go's air or non-executable or failing) falls back to working Central 2.5.0.
+  for (const [label, body, mode] of [
+    ['non-jetbrains', 'echo "wrong tool" >&2\nexit 2', 0o755],
+    ['non-executable', 'echo "air 3.2.0"', 0o644],
+    ['invalid-json', '[ "$1" = "--version" ] && echo "air 3.2.0" && exit 0\necho "not json"', 0o755],
+    ['failing-air', '[ "$1" = "--version" ] && echo "air 3.2.0" && exit 0\necho "broken" >&2\nexit 1', 0o755],
+  ]) {
+    const brokenAir = await writeExec(join(directory, `air-${label}`), body, mode)
+    const service = new CentralConfigurationService({ air: brokenAir, central: centralV2, environment: { PATH: '/usr/bin' } })
+    assert.equal((await service.pi()).apiKey, 'central-v2-key', label)
+    assert.equal((await service.childLaunch('codex')).command, centralV2, label)
+  }
+
+  // 5. Air CLI 2.x uses `run`, and Central CLI 3.x uses `agents run`.
+  const airV2 = await writeExec(join(directory, 'air-v2'), `
+case "$1" in
+  --version) echo "air 2.9.0" ;;
+  run) [ "$2" = "pi" ] && printf '%s' '${piJson('air-v2-key')}' && exit 0; exit 2 ;;
+  *) echo 'unknown command "'"$1"'" for "air"' >&2; exit 2 ;;
+esac`)
+  const v2AirService = new CentralConfigurationService({ air: airV2, environment: { PATH: '/usr/bin' } })
+  assert.equal((await v2AirService.pi()).apiKey, 'air-v2-key')
+  assert.deepEqual((await v2AirService.childLaunch('codex')).args, ['run', 'codex', '--'])
+
+  const centralV3 = await writeExec(join(directory, 'central-v3'), `
+case "$1" in
+  --version) echo "central 3.0.0" ;;
+  agents) [ "$2 $3" = "run pi" ] && printf '%s' '${piJson('central-v3-key')}' && exit 0; exit 2 ;;
+  *) echo 'unknown command "'"$1"'" for "central"' >&2; exit 2 ;;
+esac`)
+  const v3CentralService = new CentralConfigurationService({ central: centralV3, environment: { PATH: '/usr/bin' } })
+  assert.equal((await v3CentralService.pi()).apiKey, 'central-v3-key')
+  assert.deepEqual((await v3CentralService.childLaunch('codex')).args, ['agents', 'run', 'codex', '--'])
+
+  // 6. Unknown subcommand retries the alternate syntax on the same binary (even without a recognized --version).
+  const customV3 = await writeExec(join(directory, 'custom-cli'), `
+if [ "$1 $2 $3" = "agents run pi" ]; then printf '%s' '${piJson('retry-v3-key')}'; exit 0; fi
+echo 'Error: unknown command "'"$1"'"' >&2
+exit 2`)
+  const retryService = new CentralConfigurationService({ central: customV3, environment: { PATH: '/usr/bin' } })
+  assert.equal((await retryService.pi()).apiKey, 'retry-v3-key')
+  assert.deepEqual((await retryService.childLaunch('codex')).args, ['agents', 'run', 'codex', '--'])
+
+  // 7. Live upgrade while running: starts on Central 2.5.0, then Air 3.2.0 is installed and Central becomes the rename stub.
+  const liveDir = join(directory, 'live')
+  await mkdir(liveDir)
+  const liveAir = join(liveDir, 'air')
+  const liveCentral = await writeExec(join(liveDir, 'central'), `
+case "$1" in
+  --version) echo "central 2.5.0" ;;
+  run) [ "$2" = "pi" ] && printf '%s' '${piJson('before-upgrade')}' && exit 0; exit 2 ;;
+esac`)
+  const live = new CentralConfigurationService({ air: liveAir, central: liveCentral, environment: { PATH: '/usr/bin' } })
+  assert.equal((await live.pi()).apiKey, 'before-upgrade')
+  assert.deepEqual([(await live.childLaunch('codex')).command, (await live.childLaunch('codex')).args], [liveCentral, ['run', 'codex', '--']])
+  // Simulate Air CLI 3.2.0 upgrade replacing central with the rename stub.
+  await writeExec(liveAir, `
+case "$1" in
+  --version) echo "air 3.2.0" ;;
+  agents) [ "$2 $3" = "run pi" ] && printf '%s' '${piJson('after-upgrade')}' && exit 0; exit 2 ;;
+esac`)
+  await writeExec(liveCentral, renameStub)
+  assert.equal((await live.pi()).apiKey, 'after-upgrade')
+  assert.deepEqual([(await live.childLaunch('codex')).command, (await live.childLaunch('codex')).args], [liveAir, ['agents', 'run', 'codex', '--']])
 })

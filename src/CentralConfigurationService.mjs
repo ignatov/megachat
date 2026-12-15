@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { constants, existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
@@ -35,6 +35,97 @@ export async function executableFile(path) {
     return (await stat(path)).isFile()
   }
   catch { return false }
+}
+
+/** The command syntax of Air CLI 3.0.0 and later (`agents run`, `agents add`, `gateway start`). */
+const V3_SYNTAX = Object.freeze({ generation: 3, runArgs: ['agents', 'run'], addArgs: ['agents', 'add'], proxyArgs: ['gateway', 'start'] })
+/** The command syntax of Central CLI and Air CLI before 3.0.0 (`run`, `add`, `proxy start`). */
+const V2_SYNTAX = Object.freeze({ generation: 2, runArgs: ['run'], addArgs: ['add'], proxyArgs: ['proxy', 'start'] })
+/** The time limit of `--version` when Megachat checks which CLI generation a binary supports, in milliseconds. */
+const VERSION_TIMEOUT_MS = 5000
+
+/**
+ * Reads the `--version` output of Air CLI or Central CLI, such as `air 3.2.0 (...)` or `central 2.5.0 (...)`.
+ * Gives `{ flavor, version, major }` when the text names a known CLI version, else `undefined`.
+ */
+export function parseCliVersion(text) {
+  const match = String(text ?? '').trim().match(/^(?:jetbrains\s+)?(air|central)(?:\s+cli)?(?:\s+version)?\s+v?(\d+)\.(\d+)(?:\.(\d+))?/i)
+  if (!match) return undefined
+  const flavor = match[1].toLowerCase()
+  const major = Number(match[2])
+  const version = match[4] !== undefined ? `${match[2]}.${match[3]}.${match[4]}` : `${match[2]}.${match[3]}`
+  return { flavor, version, major }
+}
+
+function syntaxFor(parsed, command) {
+  if (parsed) return parsed.major >= 3 ? V3_SYNTAX : V2_SYNTAX
+  const name = basename(command).toLowerCase()
+  return name === 'air' || name === 'air.exe' ? V3_SYNTAX : V2_SYNTAX
+}
+
+function alternateSyntax(syntax) {
+  return syntax.generation >= 3 ? V2_SYNTAX : V3_SYNTAX
+}
+
+/** Whether the error output comes from the Central compatibility stub that Air CLI 3.x installs. */
+function isRenamedStub(error) {
+  return /central cli has been renamed to air cli/i.test(`${error?.stderr ?? ''}\n${error?.stdout ?? ''}`)
+}
+
+/** Whether the error output shows that the CLI rejected the subcommand name (for example `run` vs `agents run`). */
+function isUnknownCommandError(error) {
+  if (!error || error.killed || typeof error.code !== 'number') return false
+  return /\b(?:unknown|unrecognized|invalid)\s+(?:sub)?command\b/i.test(`${error.stderr ?? ''}\n${error.stdout ?? ''}`)
+}
+
+function syncExecutable(path) {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  }
+  catch { return false }
+}
+
+/** A short fingerprint of a file on disk, so a live CLI upgrade invalidates the cached choice. */
+async function fileFingerprint(path) {
+  try {
+    const info = await stat(path)
+    if (!info.isFile()) return 'not-file'
+    let executable = false
+    try { await access(path, constants.X_OK); executable = true }
+    catch { /* Not executable. */ }
+    return `${executable ? 'x' : '-'}:${info.ino}:${info.size}:${info.mtimeMs}`
+  }
+  catch { return 'missing' }
+}
+
+const PROBE_RANK = { missing: 0, stub: 1, fallback: 2, unverified: 3, verified: 4 }
+
+/**
+ * Checks one candidate binary (`air` or `central`) and reads its `--version` output to pick the command syntax of its
+ * generation (`agents run` for v3 and later, `run` for earlier versions). Never logs or keeps secret values.
+ */
+async function probeCli(command, { env, signal } = {}) {
+  if (!await executableFile(command)) {
+    const syntax = syntaxFor(undefined, command)
+    return { command, ...syntax, flavor: syntax.generation >= 3 ? 'air' : 'central', version: undefined, major: undefined,
+      status: 'missing', executable: false, verified: false, stub: false }
+  }
+  try {
+    const { stdout } = await execute(command, ['--version'], { env, timeout: VERSION_TIMEOUT_MS, maxBuffer: 16384, signal })
+    const parsed = parseCliVersion(stdout)
+    const syntax = syntaxFor(parsed, command)
+    return { command, ...syntax, flavor: parsed?.flavor ?? (syntax.generation >= 3 ? 'air' : 'central'),
+      version: parsed?.version, major: parsed?.major,
+      status: parsed ? 'verified' : 'unverified', executable: true, verified: parsed !== undefined, stub: false }
+  }
+  catch (error) {
+    if (signal?.aborted) throw signal.reason
+    const stub = isRenamedStub(error)
+    const syntax = syntaxFor(undefined, command)
+    return { command, ...syntax, flavor: syntax.generation >= 3 ? 'air' : 'central', version: undefined, major: undefined,
+      status: stub ? 'stub' : 'fallback', executable: true, verified: false, stub }
+  }
 }
 
 /**
@@ -251,10 +342,34 @@ const withoutFallbacks = model => {
 }
 
 export class CentralConfigurationService {
-  constructor({ central = join(homedir(), '.local/bin/central'), claude = join(homedir(), '.local/bin/claude'),
+  #candidates
+  #resolvedCli
+  #resolvedFingerprint
+  #probing
+
+  constructor({ air, central, claude = join(homedir(), '.local/bin/claude'),
     settings = join(homedir(), '.claude/settings.json'), environment = process.env, keyHelperTimeout = KEY_HELPER_TIMEOUT_MS,
     log = logFailure } = {}) {
-    this.central = central
+    if (air === undefined && central === undefined) {
+      this.air = join(homedir(), '.local/bin/air')
+      this.central = join(homedir(), '.local/bin/central')
+      this.#candidates = [this.air, this.central]
+    }
+    else if (air !== undefined && central !== undefined) {
+      this.air = air
+      this.central = central
+      this.#candidates = [air, central]
+    }
+    else if (air !== undefined) {
+      this.air = air
+      this.central = air
+      this.#candidates = [air]
+    }
+    else {
+      this.air = undefined
+      this.central = central
+      this.#candidates = [central]
+    }
     this.claude = claude
     this.settings = settings
     this.environment = environment
@@ -279,28 +394,143 @@ export class CentralConfigurationService {
     this.lastFailure = { cause, at: Date.now() }
   }
 
-  /**
-   * The `PATH` of a process of Megachat with the directory of the Central command first. The key helper that
-   * `central add claude-code` writes, `central proxy start ...`, calls `central` by its bare name, and the installer of
-   * Central does not put `~/.local/bin` on the `PATH`.
-   */
-  centralPath(path = process.env.PATH) {
-    return [dirname(this.central), path].filter(Boolean).join(delimiter)
+  /** The ordered CLI candidate paths that this service tries (`air` first, then `central`). */
+  cliPaths() {
+    return [...this.#candidates]
   }
 
   /**
-   * The key and the base URL of the [route] of pi in Central: `anthropic`, or `google-vertex` for the Gemini models.
+   * The `PATH` of a process of Megachat with the directories of the Air and Central commands first. The key helper that
+   * `central add claude-code` or `air agents add claude-code` writes calls `central` or `air` by its bare name, and the
+   * installer does not put `~/.local/bin` on the `PATH`.
+   */
+  centralPath(path = process.env.PATH) {
+    const directories = [...new Set(this.#candidates.map(command => dirname(command)))]
+    return [...directories, path].filter(Boolean).join(delimiter)
+  }
+
+  async #fingerprint() {
+    return (await Promise.all(this.#candidates.map(fileFingerprint))).join('|')
+  }
+
+  /**
+   * Selects the active CLI binary and its command syntax (`agents run` for v3+, `run` for earlier versions). Prefers
+   * Air CLI when present and working, and falls back to Central CLI when Air CLI is missing, broken or belongs to
+   * another tool. Re-probes automatically when any candidate file changes on disk.
+   */
+  async resolveCli(signal) {
+    const fingerprint = await this.#fingerprint()
+    if (this.#resolvedCli && this.#resolvedFingerprint === fingerprint) return this.#resolvedCli
+    const probe = async () => {
+      const env = { ...process.env, PATH: this.centralPath() }
+      let best
+      for (const command of this.#candidates) {
+        const result = await probeCli(command, { env, signal })
+        if (result.status === 'verified') { best = result; break }
+        if (!best || PROBE_RANK[result.status] > PROBE_RANK[best.status]) best = result
+      }
+      this.#resolvedCli = best
+      this.#resolvedFingerprint = await this.#fingerprint()
+      return best
+    }
+    if (signal) return probe()
+    this.#probing ??= probe().finally(() => { this.#probing = undefined })
+    return this.#probing
+  }
+
+  /** Synchronous fallback choice for [codexAppServerLaunch] before [resolveCli] has run. */
+  #syncCli() {
+    if (this.#resolvedCli) return this.#resolvedCli
+    for (const command of this.#candidates) {
+      if (syncExecutable(command)) return { command, ...syntaxFor(undefined, command) }
+    }
+    const command = this.#candidates[0]
+    return { command, ...syntaxFor(undefined, command) }
+  }
+
+  async #runPi(command, runArgs, route, signal) {
+    const result = await execute(command, [...runArgs, 'pi'], {
+      env: { ...process.env, PATH: `${BIN}${delimiter}${this.centralPath()}` },
+      timeout: 15000, maxBuffer: 128000, signal,
+    })
+    const configuration = JSON.parse(result.stdout)[route]
+    this.validate(configuration)
+    return configuration
+  }
+
+  /**
+   * Tries [candidate] with its detected syntax, and retries the alternate run syntax (`agents run` <-> `run`) when the
+   * binary rejects the subcommand name.
+   */
+  async #tryPiCandidate(candidate, route, signal) {
+    try {
+      const configuration = await this.#runPi(candidate.command, candidate.runArgs, route, signal)
+      return { ok: true, configuration, cli: candidate }
+    }
+    catch (error) {
+      if (signal?.aborted) throw signal.reason
+      if (isUnknownCommandError(error)) {
+        const alternate = alternateSyntax(candidate)
+        try {
+          const configuration = await this.#runPi(candidate.command, alternate.runArgs, route, signal)
+          return { ok: true, configuration, cli: { ...candidate, ...alternate } }
+        }
+        catch (alternateError) {
+          if (signal?.aborted) throw signal.reason
+          return { ok: false, error: alternateError, stub: isRenamedStub(alternateError) }
+        }
+      }
+      return { ok: false, error, stub: isRenamedStub(error) }
+    }
+  }
+
+  /**
+   * The key and the base URL of the [route] of pi in Air CLI or Central CLI: `anthropic`, or `google-vertex` for the
+   * Gemini models. Tries the preferred CLI first and falls back to the remaining candidate on any failure.
    */
   async pi(signal, route = 'anthropic') {
+    const errors = []
     try {
-      const result = await execute(this.central, ['run', 'pi'], {
-        env: { ...process.env, PATH: `${BIN}${delimiter}${this.centralPath()}` },
-        timeout: 15000, maxBuffer: 128000, signal,
-      })
-      const configuration = JSON.parse(result.stdout)[route]
-      this.validate(configuration)
-      this.remember(configuration)
-      return configuration
+      const env = { ...process.env, PATH: this.centralPath() }
+      let primary
+      if (this.#candidates.length === 1) {
+        const command = this.#candidates[0]
+        const fingerprint = await this.#fingerprint()
+        primary = this.#resolvedCli && this.#resolvedFingerprint === fingerprint
+          ? this.#resolvedCli
+          : { command, ...syntaxFor(undefined, command), executable: true, verified: false, stub: false }
+      }
+      else {
+        primary = await this.resolveCli(signal)
+      }
+      const attempt = await this.#tryPiCandidate(primary, route, signal)
+      if (attempt.ok) {
+        this.#resolvedCli = attempt.cli
+        this.#resolvedFingerprint = await this.#fingerprint()
+        this.remember(attempt.configuration)
+        return attempt.configuration
+      }
+      errors.push(attempt)
+      for (const command of this.#candidates) {
+        if (command === primary.command) continue
+        if (!existsSync(command)) continue
+        const fallback = await probeCli(command, { env, signal })
+        const next = await this.#tryPiCandidate(fallback, route, signal)
+        if (next.ok) {
+          this.#resolvedCli = next.cli
+          this.#resolvedFingerprint = await this.#fingerprint()
+          this.remember(next.configuration)
+          return next.configuration
+        }
+        errors.push(next)
+      }
+      this.#resolvedCli = undefined
+      this.#resolvedFingerprint = undefined
+      // Prefer a real execution error over a missing fallback binary or the Central rename stub.
+      const chosen = errors.find(item => item.error?.code !== 'ENOENT' && !item.stub)
+        ?? errors.find(item => item.error?.code !== 'ENOENT')
+        ?? errors[0]
+      throw chosen.error
     }
     catch (error) {
       if (signal?.aborted) throw signal.reason
@@ -439,22 +669,24 @@ export class CentralConfigurationService {
   }
 
   /**
-   * Starts the read-only Codex app-server through the same Central entry point and the same `codex` as Codex runs.
-   * `MEGACHAT_CODEX_ARGS` makes `bin/codex` start the Codex of the user or of the Codex agent directly, not the Codex ACP.
+   * Starts the read-only Codex app-server through the same Air or Central entry point and the same `codex` as Codex
+   * runs. `MEGACHAT_CODEX_ARGS` makes `bin/codex` start the Codex of the user or of the Codex agent directly, not the
+   * Codex ACP.
    */
   codexAppServerLaunch() {
+    const cli = this.#syncCli()
     const env = this.codexEnvironment()
-    return { command: this.central, args: ['run', 'codex', '--', 'app-server', '--listen', 'stdio://'],
+    return { command: cli.command, args: [...cli.runArgs, 'codex', '--', 'app-server', '--listen', 'stdio://'],
       env: { ...env, MEGACHAT_CODEX_ARGS: '[]', PATH: `${BIN}${delimiter}${env.PATH}` } }
   }
 
   /**
    * Claude runs the ACP command that the IDE passed, else the agent that npm installed with Megachat. Codex runs through
-   * Central, and `bin/codex` starts the Codex ACP command that the IDE passed. The module system finds the installed
-   * agent: in a checkout it is in `node_modules` of the checkout, and in an installed copy it is next to the copy.
-   * The model of a Claude launch goes in the options of the session. The model of the settings of Claude Code wins over
-   * it, and an explicit value of `children.claudeModel` wins over both. Junie runs through Central too, with the shim
-   * `bin/junie` first on the `PATH`, and fails with `junieMissing` when [junie] finds no Junie.
+   * Air or Central, and `bin/codex` starts the Codex ACP command that the IDE passed. The module system finds the
+   * installed agent: in a checkout it is in `node_modules` of the checkout, and in an installed copy it is next to the
+   * copy. The model of a Claude launch goes in the options of the session. The model of the settings of Claude Code wins
+   * over it, and an explicit value of `children.claudeModel` wins over both. Junie runs through Air or Central too, with
+   * the shim `bin/junie` first on the `PATH`, and fails with `junieMissing` when [junie] finds no Junie.
    */
   async childLaunch(agent) {
     if (agent === 'claude') {
@@ -464,19 +696,21 @@ export class CentralConfigurationService {
         model: modelRef(DEFAULT_CLAUDE_MODEL).modelId, env: { ...claude.env, ...await this.childEnvironment() } }
     }
     if (agent === 'junie') {
-      // Central starts `junie` of the `PATH` with the route of Central in `JUNIE_PROXY_CONFIG`. The shim `bin/junie`
-      // comes first there, and it starts the Junie that [junie] found. Junie gets no variable of Claude Code.
+      // Air or Central starts `junie` of the `PATH` with the route in `JUNIE_PROXY_CONFIG`. The shim `bin/junie` comes
+      // first there, and it starts the Junie that [junie] found. Junie gets no variable of Claude Code.
       const junie = await this.junie()
       requireCondition(junie, 'junieMissing')
+      const cli = await this.resolveCli()
       const env = this.codexEnvironment()
-      return { command: this.central, args: ['run', 'junie', '--', '--acp=true'],
+      return { command: cli.command, args: [...cli.runArgs, 'junie', '--', '--acp=true'],
         env: { ...env, [JUNIE_PATH_VARIABLE]: junie, PATH: `${BIN}${delimiter}${env.PATH}` } }
     }
     requireCondition(agent === 'codex')
+    const cli = await this.resolveCli()
     const env = this.codexEnvironment()
     const codex = this.environment[CODEX_ACP_VARIABLE]
     if (codex !== undefined) agentCommand(codex)
-    return { command: this.central, args: ['run', 'codex', '--'],
+    return { command: cli.command, args: [...cli.runArgs, 'codex', '--'],
       env: { ...env, ...(codex !== undefined ? { [CODEX_ACP_VARIABLE]: codex } : {}),
         PATH: `${BIN}${delimiter}${env.PATH}` } }
   }

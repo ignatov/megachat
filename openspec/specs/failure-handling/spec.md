@@ -92,7 +92,7 @@ Tests: `test/integration.test.mjs`, `test/failure.test.mjs`
 - **THEN** the input has the reason `model_error` and the cause `central_proxy`, and the state holds no text "sk-secret-value", "ECONNREFUSED" or "Connection error"
 
 ### Requirement: Text of a failure of Central
-Megachat MUST tell apart these causes: no command `~/.local/bin/central` (`central_missing`); a failed `central run pi`, its time limit of 15 s, or a configuration that it cannot use (`central_command`); a refused connection to the local proxy (`central_proxy`); another request with no response (`central_unreachable`); the HTTP status 401 or 403 (`central_refused`). Each text MUST name a command for the next step.
+Megachat MUST tell apart these causes: no `~/.local/bin/air` and no `~/.local/bin/central` (`central_missing`); a failed `pi` command, its 15 s time limit or an invalid configuration (`central_command`); a refused local proxy connection (`central_proxy`); no response (`central_unreachable`); HTTP status 401 or 403 (`central_refused`). Each text MUST name a command for the next step.
 
 Tests: `test/failure.test.mjs`, `test/integration.test.mjs`
 
@@ -119,6 +119,10 @@ Tests: `test/failure.test.mjs`, `test/integration.test.mjs`
 #### Scenario: A cause of an earlier turn
 - **WHEN** a model request through a refused connection failed in an earlier turn, and the next reply fails with the HTTP status 529
 - **THEN** the user sees "The model did not answer. Send the message again."
+
+#### Scenario: A failing Air CLI with a Central rename stub
+- **WHEN** `air` exits with the code 1 and `central` is the rename stub that exits with the code 2
+- **THEN** `lastFailure.cause` is `central_command`, not `central_missing`, and the log names `code=1`
 
 ### Requirement: Central command in a text
 A text of the chat, of `install` or of `agents_accounts` that tells the user to run a Central command MUST give its full path `~/.local/bin/central`. The installer of Central does not put `~/.local/bin` on the `PATH`, so a bare `central` gives "command not found" in a new terminal. A text of a missing Central command MUST give the setup line of the README, because that line installs Central and logs in.

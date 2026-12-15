@@ -219,3 +219,45 @@ test('a reply that Central refuses with the HTTP status 401 names the login', { 
   assert.equal(await failedReply(t, central, 'central_refused'),
     'JetBrains Central refused the request of the model. Your Central login can have expired. Run `~/.local/bin/central login` in a terminal, and then send the message again.')
 })
+
+test('a failure with both Air and Central candidates records the real cause instead of a missing fallback or rename stub', { skip: process.platform === 'win32' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'megachat-cli-causes-'))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const make = async (name, body, mode = 0o700) => {
+    const path = join(directory, name)
+    await writeFile(path, `#!/bin/sh\n${body}\n`)
+    await chmod(path, mode)
+    return path
+  }
+  const failingAir = await make('air', '[ "$1" = "--version" ] && echo "air 3.2.0" && exit 0\necho "not logged in" >&2\nexit 1')
+  const renameStub = await make('central-stub', 'echo "Central CLI has been renamed to Air CLI. Use air instead." >&2\nexit 2')
+  const nonExecCentral = await make('central-noexec', 'echo "central 2.5.0"', 0o644)
+  const missingAir = join(directory, 'missing-air')
+  const missingCentral = join(directory, 'missing-central')
+
+  // Air fails with exit 1 and Central is missing -> central_command, NOT central_missing.
+  const airFailedCentralMissing = new CentralConfigurationService({ air: failingAir, central: missingCentral, log: () => {} })
+  await assert.rejects(airFailedCentralMissing.pi(), { code: 'central' })
+  assert.equal(airFailedCentralMissing.lastFailure.cause, 'central_command')
+
+  // Air fails with exit 1 and Central is the rename stub (exit 2) -> logs Air's exit 1, not the stub's exit 2.
+  const lines = logged(t)
+  const airFailedStub = new CentralConfigurationService({ air: failingAir, central: renameStub })
+  await assert.rejects(airFailedStub.pi(), { code: 'central' })
+  t.mock.restoreAll()
+  assert.equal(airFailedStub.lastFailure.cause, 'central_command')
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /code=1/)
+
+  // Air is missing and Central is non-executable (EACCES) or the rename stub -> central_command.
+  for (const central of [nonExecCentral, renameStub]) {
+    const service = new CentralConfigurationService({ air: missingAir, central, log: () => {} })
+    await assert.rejects(service.pi(), { code: 'central' })
+    assert.equal(service.lastFailure.cause, 'central_command')
+  }
+
+  // Both Air and Central are missing -> central_missing.
+  const bothMissing = new CentralConfigurationService({ air: missingAir, central: missingCentral, log: () => {} })
+  await assert.rejects(bothMissing.pi(), { code: 'central' })
+  assert.equal(bothMissing.lastFailure.cause, 'central_missing')
+})
