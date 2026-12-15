@@ -95,7 +95,7 @@ async function daemon() {
         accountCheck: async () => checkAccounts(configuration, { cwd: join(directory, 'workspace'),
           agents: await accountAgents(configuration, service.settings.values()['children.agent'] === 'junie') }),
         centralFailure: () => configuration.lastFailure,
-        cloud: { central: configuration.central, environment: { ...process.env, PATH: configuration.centralPath() } } })
+        cloud: { central: configuration.cliPaths(), environment: { ...process.env, PATH: configuration.centralPath() } } })
     proceed()
     await service.search.catchUp()
     proceed()

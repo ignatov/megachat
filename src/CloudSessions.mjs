@@ -44,27 +44,41 @@ const ERROR_LINE_LIMIT = 200
 const execute = promisify(execFile)
 
 /**
- * Finds the binary of the plugin `airc` with one call of `central plugins`. Central prints one line for each plugin,
- * with the fields separated by tabs: the ID, the version, the state, `present=`, `origin=`, `source=<directory>` and
- * `hooks=`. The binary is the `executable` of the `manifest.json` in the source directory. Gives `{ path }`, or
- * `{ reason }` with `central` (the call failed), `plugin` (no active plugin `airc`) or `executable` (no binary).
+ * Finds the binary of the plugin `airc` with one call of `air plugins` or `central plugins`. The CLI prints one line
+ * for each plugin, with the fields separated by tabs: the ID, the version, the state, `present=`, `origin=`,
+ * `source=<directory>` and `hooks=`. The binary is the `executable` of the `manifest.json` in the source directory.
+ * [central] is one command path or an ordered list of candidate paths to try until one finds `airc`. Gives `{ path }`,
+ * or `{ reason }` with `central` (each call failed), `plugin` (no active plugin `airc`) or `executable` (no binary).
  */
 export async function locateAirc({ central, env, timeoutMs = PLUGINS_TIMEOUT_MS } = {}) {
-  if (!central) return { reason: 'central' }
-  let stdout
-  try { ({ stdout } = await execute(central, ['plugins'], { env, timeout: timeoutMs, maxBuffer: PLUGINS_BUFFER })) }
-  catch { return { reason: 'central' } }
-  const fields = String(stdout).split('\n').map(line => line.split('\t')).find(line => line[0] === 'airc')
-  if (!fields || fields[2] !== 'active') return { reason: 'plugin' }
-  const source = fields.find(field => field.startsWith('source='))?.slice('source='.length)
-  if (!source || !isAbsolute(source)) return { reason: 'executable' }
-  try {
-    const { executable } = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8'))
-    const path = typeof executable === 'string' ? resolve(source, executable) : undefined
-    // The binary must be in the directory of the plugin.
-    return path && path.startsWith(source + sep) && await executableFile(path) ? { path } : { reason: 'executable' }
+  const candidates = (Array.isArray(central) ? central : [central]).filter(Boolean)
+  if (candidates.length === 0) return { reason: 'central' }
+  const rank = { central: 0, plugin: 1, executable: 2 }
+  let best = 'central'
+  for (const command of candidates) {
+    let stdout
+    try { ({ stdout } = await execute(command, ['plugins'], { env, timeout: timeoutMs, maxBuffer: PLUGINS_BUFFER })) }
+    catch { continue }
+    const fields = String(stdout).split('\n').map(line => line.split('\t')).find(line => line[0] === 'airc')
+    if (!fields || fields[2] !== 'active') {
+      if (rank.plugin > rank[best]) best = 'plugin'
+      continue
+    }
+    const source = fields.find(field => field.startsWith('source='))?.slice('source='.length)
+    if (!source || !isAbsolute(source)) {
+      if (rank.executable > rank[best]) best = 'executable'
+      continue
+    }
+    try {
+      const { executable } = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8'))
+      const path = typeof executable === 'string' ? resolve(source, executable) : undefined
+      // The binary must be in the directory of the plugin.
+      if (path && path.startsWith(source + sep) && await executableFile(path)) return { path }
+      best = 'executable'
+    }
+    catch { best = 'executable' }
   }
-  catch { return { reason: 'executable' } }
+  return { reason: best }
 }
 
 const text = value => typeof value === 'string' ? value : undefined

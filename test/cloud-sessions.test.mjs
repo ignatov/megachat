@@ -81,6 +81,21 @@ test('Megachat finds airc in the source directory of the active plugin, and find
   assert.deepEqual(await locateAirc({}), { reason: 'central' })
 })
 
+test('locateAirc tries Air CLI first and falls back to Central CLI when Air is missing, failing or has no airc plugin', async t => {
+  const directory = await temporary(t)
+  const { central, plugin } = await fakeCentral(directory)
+  const stub = await script(directory, 'central-stub', 'echo "Central CLI has been renamed to Air CLI." >&2\nexit 2')
+  const noPlugin = await script(directory, 'air-other', 'echo "other\t1.0.0\tactive\tsource=/tmp"')
+  // Air CLI finds airc even when Central is the rename stub.
+  assert.deepEqual(await locateAirc({ central: [central, stub] }), { path: join(plugin, 'airc') })
+  // Missing, failing or unrelated Air CLI falls back to Central CLI.
+  assert.deepEqual(await locateAirc({ central: [join(directory, 'missing-air'), central] }), { path: join(plugin, 'airc') })
+  assert.deepEqual(await locateAirc({ central: [stub, central] }), { path: join(plugin, 'airc') })
+  assert.deepEqual(await locateAirc({ central: [noPlugin, central] }), { path: join(plugin, 'airc') })
+  // When neither candidate has airc, keeps the most informative reason.
+  assert.deepEqual(await locateAirc({ central: [noPlugin, stub] }), { reason: 'plugin' })
+})
+
 test('a read runs airc sessions --limit 50 and gives the fields of airc', async t => {
   const directory = await temporary(t)
   const list = [

@@ -23,10 +23,7 @@ Tests: `test/cloud-sessions.test.mjs`, `test/settings.test.mjs`
 - **THEN** the value is `on`, or `off`, and the value `soon` is refused
 
 ### Requirement: Detection of airc
-With `cloud.sessions` on, Megachat MUST run `central plugins` at the start of the daemon and at each set or reset of
-`cloud.sessions`. It MUST take the line of the plugin `airc` with the state `active`, and use the `executable` of the
-`manifest.json` in the directory of its `source`. Another state, a missing line or a missing executable MUST give no
-`airc`.
+With `cloud.sessions` on, Megachat MUST run `air plugins` or `central plugins` across the CLI candidates in order at the start of the daemon and at each set or reset of `cloud.sessions`. It MUST take the line of the plugin `airc` with the state `active`, and use the `executable` of the `manifest.json` in the directory of its `source`. Another state, a missing line or a missing executable MUST give no `airc`.
 
 Tests: `test/cloud-sessions.test.mjs`
 
@@ -37,6 +34,10 @@ Tests: `test/cloud-sessions.test.mjs`
 #### Scenario: A plugin that is not active
 - **WHEN** the line has the state `disabled`, or `central plugins` prints no line of `airc`, or the executable is missing
 - **THEN** Megachat finds no `airc`
+
+#### Scenario: Air CLI fails and Central CLI finds airc
+- **WHEN** the first CLI candidate exits with an error and the next candidate prints an active `airc` plugin
+- **THEN** Megachat falls back to the next candidate and finds the `airc` binary
 
 ### Requirement: Cloud sessions without airc
 With `cloud.sessions` on and no `airc`, the main agent MUST get no tool `agents_cloud`, and the daemon MUST read no
