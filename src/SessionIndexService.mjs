@@ -164,9 +164,10 @@ export class SessionIndexService {
     try {
       watcher = this.watch(source.root, { recursive: true, persistent: false }, (_event, file) => {
         if (typeof file !== 'string' || !this.on) return
-        if (source.matches(file)) this.catalog?.changed(join(source.root, file))
-        if (!source.relevant(file, this.directories)) return
-        this.pending.paths.add(join(source.root, file))
+        const target = source.sessionFile?.(file) ?? file
+        if (source.matches(target)) this.catalog?.changed(join(source.root, target))
+        if (!source.relevant(target, this.directories)) return
+        this.pending.paths.add(join(source.root, target))
         this.timer ??= setTimeout(() => { this.timer = undefined; this.#request({}) }, this.debounceMs)
       })
     }
@@ -268,9 +269,10 @@ export class SessionIndexService {
    */
   #needsWork(row, file, directories, retry = false) {
     if (!row) return true
-    if (row.state === 'unreadable') return retry || row.ino !== file.ino || row.size !== file.size || Math.floor(file.mtimeMs) !== row.mtime_ms
-    if (row.state === 'outside') return row.ino !== file.ino || row.cwd === null && row.size !== file.size || Boolean(row.cwd && directoryOf(row.cwd, directories))
-    return row.ino !== file.ino || row.size !== file.size || Math.floor(file.mtimeMs) !== row.mtime_ms
+    const metaChanged = (row.meta ?? null) !== (file.meta ?? null)
+    if (row.state === 'unreadable') return retry || metaChanged || row.ino !== file.ino || row.size !== file.size || Math.floor(file.mtimeMs) !== row.mtime_ms
+    if (row.state === 'outside') return metaChanged || row.ino !== file.ino || row.cwd === null && row.size !== file.size || Boolean(row.cwd && directoryOf(row.cwd, directories))
+    return metaChanged || row.ino !== file.ino || row.size !== file.size || Math.floor(file.mtimeMs) !== row.mtime_ms
   }
 
   /**
@@ -296,6 +298,7 @@ export class SessionIndexService {
     const work = []
     for (const file of candidates) {
       const row = rows.get(file.path)
+      file.meta = file.source.metaStamp ? await file.source.metaStamp(file.path, this.fs) : null
       // A file that the import could not read before it knew the session is a new file for the order of the pass.
       if (this.#needsWork(row, file, directories, true)) work.push({ ...file, row: row?.state === 'unreadable' && row.session == null ? undefined : row })
     }
@@ -468,6 +471,7 @@ export class SessionIndexService {
     const stat = await this.fs.stat(path).catch(() => undefined)
     if (!stat?.isFile()) return true
     Object.assign(file, identity(stat))
+    file.meta = source.metaStamp ? await source.metaStamp(path, this.fs) : null
     const sibling = source.sibling?.(path)
     if (sibling) {
       if (source.prefers(sibling) && (await this.fs.stat(sibling).catch(() => undefined))?.isFile()) {
@@ -482,7 +486,7 @@ export class SessionIndexService {
     // A file that the import could not read before it knew the session is a new file.
     if (row?.state === 'unreadable' && row.session == null) row = undefined
     if (row?.state === 'outside') {
-      if (row.ino === file.ino && row.cwd && !directoryOf(row.cwd, directories)) { await this.index.touch({ ...file, agent }); return true }
+      if (row.ino === file.ino && (row.meta ?? null) === file.meta && row.cwd && !directoryOf(row.cwd, directories)) { await this.index.touch({ ...file, agent }); return true }
       row = undefined
     }
     if (row && (compressed || row.ino !== file.ino || file.size < row.offset || this.#rewritten(row, file)
@@ -501,7 +505,10 @@ export class SessionIndexService {
     if (extra) {
       meta.sessionId ??= extra.sessionId
       meta.startedAt ??= extra.startedAt
-      if (extra.title !== undefined && !(meta.titleRank > extra.titleRank)) Object.assign(meta, { title: extra.title, titleRank: extra.titleRank })
+      if (extra.title !== undefined && !(meta.titleRank > extra.titleRank)) {
+        Object.assign(meta, { title: extra.title, titleRank: extra.titleRank })
+        if (source.metaStamp) meta.replaceTitle = true
+      }
     }
     // The size of a file is stored only after the import reached its end, so a stopped import continues later.
     const partial = { ...file, agent, size: -1, tail: row?.tail ?? null }
@@ -525,6 +532,7 @@ export class SessionIndexService {
       while (await this.index.mergeStep()) await pause()
       delete meta.title
       delete meta.titleRank
+      delete meta.replaceTitle
       offset = batch.end
       await pause()
       if (signal?.aborted || deadline !== undefined && this.clock.now() > deadline) return false
@@ -571,6 +579,7 @@ export class SessionIndexService {
       const row = await this.index.file(file.path)
       // A Codex file names no project in its path, so only a file of this directory or a new file counts.
       if (row && row.cwd && !scope.some(directory => directoryOf(row.cwd, [directory]))) continue
+      file.meta = file.source.metaStamp ? await file.source.metaStamp(file.path, this.fs) : null
       if (!this.#needsWork(row, file, directories)) continue
       if (!await this.#import(file, directories, { signal, deadline })) return false
     }
