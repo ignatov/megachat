@@ -6,9 +6,10 @@ import { indexedTitle } from './SessionText.mjs'
  * A change of the tables, of the parsers or of the secret filter needs a new version. A file of another version is
  * made again, so the filter of this build reads each kept text. The version 3 has the filter of the password of a
  * URL, of Basic authentication and of a passphrase in quotes. The version 4 has the filter of the key after `/wire/`
- * in the path of a URL.
+ * in the path of a URL. The version 5 updates an existing entry of the same session when a later event extends its
+ * text, and tracks sibling metadata files of a session.
  */
-export const VERSION = 4
+export const VERSION = 5
 /**
  * The matches that bm25 ranks together: the matches with the highest entry IDs first, then older ones window by
  * window, as in the conversation index. bm25 costs up to about 50 µs for each match of a common term, so the window is
@@ -47,7 +48,7 @@ const TABLES = [
   // `unreadable` for a file that the import could not read. An `unreadable` file keeps its session when it had one.
   // `tail` is a hash of the last bytes before `offset`, so the import finds a file that a writer rewrote in place.
   `CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, session INTEGER, cwd TEXT,
-    size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, ino TEXT NOT NULL, offset INTEGER NOT NULL, state TEXT NOT NULL, tail TEXT)`,
+    size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, ino TEXT NOT NULL, offset INTEGER NOT NULL, state TEXT NOT NULL, tail TEXT, meta TEXT)`,
   'CREATE INDEX files_session ON files (session)',
   'CREATE TABLE scopes (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, cwd TEXT NOT NULL, next INTEGER NOT NULL DEFAULT 0, UNIQUE (agent, cwd))',
   `CREATE TABLE sessions (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT,
@@ -144,10 +145,10 @@ export class SessionIndex {
 
   /** Records a file of a session outside the listed directories. The import does not read it again until it changes. */
   outside(file, cwd) {
-    return this.#guard(() => this.db.run(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state)
-      VALUES (?, ?, NULL, ?, ?, ?, ?, 0, 'outside') ON CONFLICT (path) DO UPDATE SET session = NULL, cwd = excluded.cwd,
-      size = excluded.size, mtime_ms = excluded.mtime_ms, ino = excluded.ino, offset = 0, state = 'outside', tail = NULL`,
-    file.path, file.agent, cwd ?? null, file.size, Math.floor(file.mtimeMs), file.ino))
+    return this.#guard(() => this.db.run(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state, meta)
+      VALUES (?, ?, NULL, ?, ?, ?, ?, 0, 'outside', ?) ON CONFLICT (path) DO UPDATE SET session = NULL, cwd = excluded.cwd,
+      size = excluded.size, mtime_ms = excluded.mtime_ms, ino = excluded.ino, offset = 0, state = 'outside', tail = NULL, meta = excluded.meta`,
+    file.path, file.agent, cwd ?? null, file.size, Math.floor(file.mtimeMs), file.ino, file.meta ?? null))
   }
 
   /**
@@ -155,20 +156,22 @@ export class SessionIndex {
    * file in the index keeps its session, its entries, its inode and its offset, so a rotation stays visible.
    */
   unreadable(file) {
-    return this.#guard(() => this.db.run(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state)
-      VALUES (?, ?, NULL, NULL, ?, ?, ?, 0, 'unreadable') ON CONFLICT (path) DO UPDATE SET size = excluded.size,
-      mtime_ms = excluded.mtime_ms, state = 'unreadable'`, file.path, file.agent, file.size, Math.floor(file.mtimeMs), file.ino))
+    return this.#guard(() => this.db.run(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state, meta)
+      VALUES (?, ?, NULL, NULL, ?, ?, ?, 0, 'unreadable', ?) ON CONFLICT (path) DO UPDATE SET size = excluded.size,
+      mtime_ms = excluded.mtime_ms, state = 'unreadable', meta = excluded.meta`, file.path, file.agent, file.size, Math.floor(file.mtimeMs), file.ino, file.meta ?? null))
   }
 
-  /** Stores the size and the time of a file that changed without a change of its import. */
+  /** Stores the size, the time and the metadata stamp of a file that changed without a change of its import. */
   touch(file) {
-    return this.#guard(() => this.db.run('UPDATE files SET size = ?, mtime_ms = ? WHERE path = ?', file.size, Math.floor(file.mtimeMs), file.path))
+    return this.#guard(() => this.db.run('UPDATE files SET size = ?, mtime_ms = ?, meta = ? WHERE path = ?',
+      file.size, Math.floor(file.mtimeMs), file.meta ?? null, file.path))
   }
 
   /**
    * Writes one batch of a file in one transaction: the session data of [meta], the entries, and the import state up to
-   * [offset], with the hash `file.tail` of the bytes before it. An entry with a key that the index has already is
-   * skipped. Gives the count of the new entries.
+   * [offset], with the hash `file.tail` of the bytes before it. An entry with a key of another session is skipped; an
+   * entry with a key of the same session replaces its stored text when a later event gives a longer or changed text.
+   * Gives the count of the new entries.
    */
   write(file, meta, entries, offset) {
     return this.#guard(() => this.db.transaction(async tx => {
@@ -182,24 +185,58 @@ export class SessionIndex {
       session.scope = (await tx.get('SELECT id FROM scopes WHERE agent = ? AND cwd = ?', file.agent, session.cwd)).id
       // Each title of a session file goes through the secret filter and the limit here, before the store keeps it.
       const named = meta.title === undefined ? undefined : indexedTitle(meta.title, this.secrets)
-      let title = named !== undefined && meta.titleRank >= session.titleRank && named !== session.title
+      let title = named !== undefined && (meta.titleRank >= session.titleRank || meta.replaceTitle) && named !== session.title
         ? { text: named, rank: meta.titleRank } : undefined
-      const { id: fileId } = await tx.get(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state, tail)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'indexed', ?) ON CONFLICT (path) DO UPDATE SET session = excluded.session, cwd = excluded.cwd,
+      const { id: fileId } = await tx.get(`INSERT INTO files (path, agent, session, cwd, size, mtime_ms, ino, offset, state, tail, meta)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'indexed', ?, ?) ON CONFLICT (path) DO UPDATE SET session = excluded.session, cwd = excluded.cwd,
         size = excluded.size, mtime_ms = excluded.mtime_ms, ino = excluded.ino, offset = excluded.offset, state = 'indexed',
-        tail = excluded.tail RETURNING id`,
-      file.path, file.agent, session.id, meta.cwd, file.size, mtime, file.ino, offset, file.tail ?? null)
+        tail = excluded.tail, meta = excluded.meta RETURNING id`,
+      file.path, file.agent, session.id, meta.cwd, file.size, mtime, file.ino, offset, file.tail ?? null, file.meta ?? null)
+      // Collapse repeated updates of the same key in one batch while keeping its first position in the session.
+      const batch = []
+      const byKey = new Map()
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index]
+        const position = byKey.get(entry.key)
+        if (position === undefined) {
+          byKey.set(entry.key, batch.length)
+          batch.push({ entry, order: index })
+        }
+        else if (entry.text.length >= batch[position].entry.text.length) {
+          batch[position] = { entry, order: index }
+        }
+      }
       let added = 0
+      let updated = false
       let last
-      for (const entry of entries) {
+      let lastOrder = -1
+      for (const { entry, order } of batch) {
         const row = await tx.get(`INSERT INTO entries (id, session, file, agent, key, role, tool, timestamp, clipped) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (agent, key) DO NOTHING RETURNING id`, await this.#nextId(tx, session.scope), session.id, fileId, file.agent, entry.key,
         entry.role, entry.tool ?? null, entry.timestamp ?? null, entry.clipped ? 1 : 0)
-        if (!row) continue
+        if (!row) {
+          const existing = await tx.get(`SELECT e.id, e.session, e.role, e.clipped, t.text FROM entries e JOIN texts t ON t.id = e.id
+            WHERE e.agent = ? AND e.key = ?`, file.agent, entry.key)
+          if (existing && existing.session === session.id && existing.role !== 'title' && entry.text.length >= existing.text.length) {
+            const clipped = entry.clipped ? 1 : 0
+            if (entry.text !== existing.text || clipped !== existing.clipped) {
+              await tx.run('UPDATE entries SET timestamp = coalesce(?, timestamp), clipped = ? WHERE id = ?',
+                entry.timestamp ?? null, clipped, existing.id)
+              if (entry.text !== existing.text) {
+                await tx.run('UPDATE texts SET text = ? WHERE id = ?', entry.text, existing.id)
+                await tx.run('DELETE FROM fts WHERE rowid = ?', existing.id)
+                await tx.run('INSERT INTO fts (rowid, body) VALUES (?, ?)', existing.id, fold(entry.text))
+              }
+              updated = true
+              if (order >= lastOrder) { last = entry; lastOrder = order }
+            }
+          }
+          continue
+        }
         await tx.run('INSERT INTO texts (id, text) VALUES (?, ?)', row.id, entry.text)
         await tx.run('INSERT INTO fts (rowid, body) VALUES (?, ?)', row.id, fold(entry.text))
         added++
-        last = entry
+        if (order >= lastOrder) { last = entry; lastOrder = order }
         // Without a title, the first prompt of the user names the session.
         if (!title && session.titleRank < 0 && entry.role === 'user' && !entry.tool && !session.title) {
           title = { text: entry.text.split('\n').find(line => line.trim())?.trim().slice(0, 100), rank: 0 }
@@ -207,7 +244,7 @@ export class SessionIndex {
         }
       }
       if (title?.text) await this.#title(tx, session, file.agent, meta.sessionId, title)
-      if (added) {
+      if (added || updated) {
         await tx.run('UPDATE sessions SET entry_count = entry_count + ?, last_kind = ?, updated_at = max(updated_at, ?) WHERE id = ?',
           added, last.tool ?? last.role, last.timestamp ?? 0, session.id)
       }
@@ -277,7 +314,7 @@ export class SessionIndex {
         const count = await tx.get('SELECT count(*) AS count FROM entries WHERE session = ? AND role != ?', file.session, 'title')
         await tx.run('UPDATE sessions SET entry_count = ? WHERE id = ?', count.count, file.session)
         const others = await tx.all('SELECT path FROM files WHERE session = ?', file.session)
-        await tx.run('UPDATE files SET size = -1, offset = 0, tail = NULL WHERE session = ?', file.session)
+        await tx.run('UPDATE files SET size = -1, offset = 0, tail = NULL, meta = NULL WHERE session = ?', file.session)
         return others.map(row => row.path)
       }
       // The entries of other files with the same session, such as the title, go with the session.

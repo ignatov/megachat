@@ -26,6 +26,8 @@ import { PiSessionSource } from './PiSessionSource.mjs'
  *   live table of the running sessions does not.
  * - `sibling(path)` and `prefers(sibling)`, when a source has them, give the other form of the same session file,
  *   such as the compressed file of a plain file, and tell whether the index takes that form and not [path].
+ * - `sessionFile(path)` and `metaStamp(path, fs)`, when a source has them, map a watched sibling metadata path to its
+ *   session file and compute a stamp of the sibling metadata files so changes there refresh the session.
  * `src/SessionLog.mjs` holds the line reader and the helpers of the parsers. The roots come from [home] and
  * [environment], so a test gives its own directories.
  */

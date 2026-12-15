@@ -16,6 +16,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { taskRows } from '../src/AcpBridge.mjs'
 import { DaemonServer } from '../src/DaemonServer.mjs'
+import { JunieSessionHistoryService } from '../src/JunieSessionHistoryService.mjs'
 import { RANK_WINDOW, VERSION } from '../src/SessionIndex.mjs'
 import { sessionSources } from '../src/SessionSources.mjs'
 import { KnownSecrets, redactSecrets } from '../src/SessionText.mjs'
@@ -893,7 +894,7 @@ test('an index file of the version before the filter of /wire/ is made again', a
   await first.index.idle()
   await first.index.close()
   // A file of the version 3 holds the text that the filter of that version kept.
-  assert.equal(VERSION, 4)
+  assert.ok(VERSION >= 4)
   const raw = new DatabaseSync(path)
   raw.exec(`UPDATE meta SET version = 3; UPDATE texts SET text = 'juniper ${url}'`)
   raw.close()
@@ -1206,6 +1207,9 @@ test('each source parses a line into the session data and one entry with its key
   assert.equal(codex.relevant('2026/11/10/rollout-x.jsonl'), true)
   assert.equal(junie.relevant('session-1/events.jsonl'), true)
   assert.equal(junie.relevant('session-1/summary.json'), false)
+  assert.equal(junie.sessionFile('session-1/session_metadata.json'), 'session-1/events.jsonl')
+  assert.equal(junie.sessionFile('session-1/summary.json'), 'session-1/events.jsonl')
+  assert.equal(junie.sessionFile('session-1/other.txt'), undefined)
 })
 
 test('Junie sessions enter the index with summary.json and index.jsonl metadata, deduplicate replayed steps, and answer search and read', async t => {
@@ -1256,4 +1260,113 @@ test('Junie sessions enter the index with summary.json and index.jsonl metadata,
   assert.ok(!read.entries[2].text.includes('hunter2'), 'The secret filter runs on Junie tool results')
   assert.equal(read.entries[3].text, 'The juniper build is green.')
   assert.equal(state.summaries[0].agents.junie, 2)
+})
+
+test('Junie ResultBlockUpdatedEvent updates with the same stepId replace incomplete text in the index', async t => {
+  const directories = await fixture(t)
+  const { home, project } = directories
+  const dir = join(home, '.junie', 'sessions', 'session-junie-update')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: 'session-junie-update', projectDir: project, taskName: 'Update task', createdAt: NOW - DAY, updatedAt: NOW - 2000 }))
+  const eventsPath = join(dir, 'events.jsonl')
+  const initialEvents = [
+    { kind: 'UserPromptEvent', requestId: 'p1', presentablePrompt: 'Explain the patch', timestampMs: NOW - 5000 },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 4000, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r1', result: 'First partial answer' } } },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 3500, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r1', result: 'First partial answer completed with emerald details' } } },
+    { kind: 'SessionA2uxEvent', timestampMs: NOW - 3000, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r2', result: 'Draft about amber' } } },
+  ]
+  await writeFile(eventsPath, initialEvents.map(event => `${JSON.stringify(event)}\n`).join(''))
+  await utimes(eventsPath, new Date(NOW - 3000), new Date(NOW - 3000))
+  const state = fakeState({ workspaces: [project] })
+  const { index } = await service(t, directories, state)
+  await index.apply(ON)
+  await index.idle()
+  const live = new JunieSessionHistoryService({ home, environment: {} })
+  const sessions = new SessionHistoryService(state, { claude: liveSource(project), codex: liveSource(project), junie: live }, index)
+
+  const before = await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-update' })
+  assert.equal(before.source, 'index')
+  assert.deepEqual(before.entries.map(entry => entry.text), [
+    'Explain the patch',
+    'First partial answer completed with emerald details',
+    'Draft about amber',
+  ])
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'emerald' })).pages[0].matches.length, 1)
+  assert.equal((await index.store.counts()).entries, 3)
+
+  // A second ResultBlockUpdatedEvent for r2 appends later in events.jsonl and replaces the stored draft.
+  const appended = { kind: 'SessionA2uxEvent', timestampMs: NOW - 1000, event: { agentEvent: { kind: 'ResultBlockUpdatedEvent', stepId: 'r2', result: 'Final answer with sapphire conclusion' } } }
+  await appendFile(eventsPath, `${JSON.stringify(appended)}\n`)
+  await utimes(eventsPath, new Date(NOW - 1000), new Date(NOW - 1000))
+  assert.equal(await index.catchUp(project), true)
+
+  const after = await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-update' })
+  const direct = await live.read(project, 'session-junie-update', null)
+  assert.equal(after.source, 'index')
+  assert.deepEqual(after.entries.map(entry => entry.text), direct.entries.map(entry => entry.text))
+  assert.deepEqual(after.entries.map(entry => entry.text), [
+    'Explain the patch',
+    'First partial answer completed with emerald details',
+    'Final answer with sapphire conclusion',
+  ])
+  assert.equal((await index.store.counts()).entries, 3, 'Updating an existing step keeps the entry count unchanged')
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'sapphire' })).pages[0].matches.length, 1)
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'amber' })).pages[0].matches.length, 0, 'Replaced draft text leaves the trigram index')
+})
+
+test('Junie explicitTitle changes in session_metadata.json refresh the index after catchUp and watch without touching events.jsonl', async t => {
+  const directories = await fixture(t)
+  const { home, project } = directories
+  const sessionsRoot = join(home, '.junie', 'sessions')
+  const dir = join(sessionsRoot, 'session-junie-title')
+  await mkdir(dir, { recursive: true })
+  const metadataPath = join(dir, 'session_metadata.json')
+  const eventsPath = join(dir, 'events.jsonl')
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ sessionId: 'session-junie-title', projectDir: project, taskName: 'Summary fallback title', createdAt: NOW - DAY, updatedAt: NOW - 2000 }))
+  await writeFile(metadataPath, JSON.stringify({ explicitTitle: 'Initial explicit title' }))
+  await writeFile(eventsPath, `${JSON.stringify({ kind: 'UserPromptEvent', requestId: 'p1', prompt: 'Check metadata refresh', timestampMs: NOW - 2000 })}\n`)
+  await utimes(eventsPath, new Date(NOW - 2000), new Date(NOW - 2000))
+  const eventsBefore = await stat(eventsPath)
+
+  const state = fakeState({ workspaces: [project] })
+  const { index, watch } = await service(t, directories, state)
+  await index.apply(ON)
+  await index.idle()
+  const sessions = new SessionHistoryService(state, { claude: liveSource(project), codex: liveSource(project), junie: new JunieSessionHistoryService({ home, environment: {} }) }, index)
+
+  assert.equal((await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-title' })).session.title, 'Initial explicit title')
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'Initial' })).pages[0].matches.length, 1)
+
+  // Change explicitTitle in session_metadata.json without touching events.jsonl, then catchUp().
+  await writeFile(metadataPath, JSON.stringify({ explicitTitle: 'Renamed explicit title' }))
+  const eventsAfter = await stat(eventsPath)
+  assert.equal(eventsAfter.size, eventsBefore.size)
+  assert.equal(eventsAfter.mtimeMs, eventsBefore.mtimeMs)
+  assert.equal(await index.catchUp(project), true)
+
+  const renamed = await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-title' })
+  assert.equal(renamed.source, 'index')
+  assert.equal(renamed.session.title, 'Renamed explicit title')
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: '' })).pages[0].matches[0].title, 'Renamed explicit title')
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'Renamed' })).pages[0].matches.length, 1)
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'Initial' })).pages[0].matches.length, 0)
+
+  // Overwriting with an explicitTitle of the exact same byte length also refreshes after catchUp().
+  await writeFile(metadataPath, JSON.stringify({ explicitTitle: 'Updated explicit title' }))
+  assert.equal(await index.catchUp(project), true)
+  assert.equal((await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-title' })).session.title, 'Updated explicit title')
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'Updated' })).pages[0].matches.length, 1)
+  assert.equal((await sessions.search({ cwd: project, agent: 'junie', query: 'Renamed' })).pages[0].matches.length, 0)
+
+  // A watch event on session_metadata.json refreshes both the index and the live catalog.
+  await writeFile(metadataPath, JSON.stringify({ explicitTitle: 'Watched explicit title' }))
+  watch.change(sessionsRoot, 'session-junie-title/session_metadata.json')
+  await index.idle()
+  assert.equal((await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-title' })).session.title, 'Watched explicit title')
+  assert.equal(index.logs.get(eventsPath).title, 'Watched explicit title')
+
+  // Removing explicitTitle falls back to summary.json taskName after catchUp().
+  await writeFile(metadataPath, JSON.stringify({}))
+  assert.equal(await index.catchUp(project), true)
+  assert.equal((await sessions.read({ cwd: project, agent: 'junie', sessionId: 'session-junie-title' })).session.title, 'Summary fallback title')
 })

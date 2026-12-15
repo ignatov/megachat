@@ -213,12 +213,13 @@ export class SessionCatalog {
     }
     if (!stat.isFile()) { await this.#drop(path); return }
     const ino = String(stat.ino)
+    const meta = source.metaStamp ? await source.metaStamp(path, this.fs) : undefined
     const old = this.records.get(path)
-    if (old?.read && !old.error && old.ino === ino && old.size === stat.size && Math.floor(old.mtimeMs) === Math.floor(stat.mtimeMs)) return
+    if (old?.read && !old.error && old.ino === ino && old.size === stat.size && Math.floor(old.mtimeMs) === Math.floor(stat.mtimeMs) && old.meta === meta) return
     let record
     try {
       record = old?.read && !old.error && old.ino === ino && stat.size >= old.size && stat.size - old.offset <= APPEND_LIMIT
-        ? await this.#append(source, old, stat)
+        ? await this.#append(source, old, stat, meta)
         : await this.#full(source, path, stat, old?.read && old.ino === ino && stat.size >= old.size ? old : undefined)
     }
     catch (error) {
@@ -226,7 +227,7 @@ export class SessionCatalog {
       this.#failed(path, source)
       return
     }
-    Object.assign(record, { path, agent: source.agent, nameId: source.nameId(path), ino, size: stat.size, mtimeMs: stat.mtimeMs, read: true, error: false })
+    Object.assign(record, { path, agent: source.agent, nameId: source.nameId(path), ino, size: stat.size, mtimeMs: stat.mtimeMs, meta, read: true, error: false })
     this.records.set(path, record)
     await this.index.saveLog(record)
   }
@@ -248,9 +249,19 @@ export class SessionCatalog {
       Object.assign(record, { title: indexedTitle(meta.title, this.secrets), titleRank: meta.titleRank })
   }
 
-  /** Reads the appended complete lines after the offset of [old]. */
-  async #append(source, old, stat) {
+  /** Reads the appended complete lines after the offset of [old], and refreshes sibling metadata when its stamp changed. */
+  async #append(source, old, stat, meta) {
     const record = { ...old }
+    if (source.meta && old.meta !== meta) {
+      const extra = await source.meta(old.path, this.fs)
+      if (extra) {
+        record.sessionId ??= extra.sessionId
+        record.cwd = extra.cwd ?? record.cwd
+        record.startedAt ??= extra.startedAt
+        if (extra.title !== undefined && (record.titleRank === undefined || extra.titleRank >= record.titleRank || source.metaStamp))
+          Object.assign(record, { title: indexedTitle(extra.title, this.secrets), titleRank: extra.titleRank })
+      }
+    }
     for await (const batch of readLines(this.fs, old.path, { start: old.offset, end: stat.size })) {
       for (const line of batch.lines) {
         const item = parseLine(source, line, old.path)

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, sep } from 'node:path'
 import { callText, entryOf, lineKey, readSmall, timeOf, TITLE_RANK } from './SessionLog.mjs'
 
@@ -159,6 +160,14 @@ export class JunieSessionSource {
     return parts.length === 2 && parts[1] === 'events.jsonl'
   }
 
+  /** Maps a watched path under `<root>`, including sibling metadata files, to its session `events.jsonl` path. */
+  sessionFile(path) {
+    const parts = path.split(sep)
+    if (parts.length !== 2) return undefined
+    if (parts[1] === 'events.jsonl' || parts[1] === 'session_metadata.json' || parts[1] === 'summary.json') return `${parts[0]}${sep}events.jsonl`
+    return undefined
+  }
+
   nameId(path) { return basename(dirname(path)) }
 
   pathOf(_cwd, sessionId) {
@@ -169,6 +178,20 @@ export class JunieSessionSource {
   async files(_directories, fs) { return this.all(fs) }
 
   relevant(path) { return this.matches(path) }
+
+  /** A hash of the sibling `summary.json` and `session_metadata.json` files, or null when neither exists. */
+  async metaStamp(path, fs) {
+    const directory = dirname(path)
+    const [summary, metadata] = await Promise.all([
+      readSmall(fs, join(directory, 'summary.json'), SUMMARY_LIMIT).catch(() => null),
+      readSmall(fs, join(directory, 'session_metadata.json'), METADATA_LIMIT).catch(() => null),
+    ])
+    if (summary === null && metadata === null) return null
+    return createHash('sha256')
+      .update(summary === null ? '0' : '1').update('\0').update(summary ?? '').update('\0')
+      .update(metadata === null ? '0' : '1').update('\0').update(metadata ?? '')
+      .digest('base64url').slice(0, 22)
+  }
 
   /**
    * Reads session metadata from sibling `summary.json`, sibling `session_metadata.json` and fallback `<root>/index.jsonl`.
