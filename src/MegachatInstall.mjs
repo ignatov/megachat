@@ -329,7 +329,8 @@ async function checks({ configuration, platform, path, binaries }) {
   const platformPassed = platform === 'darwin'
   lines.push(platformPassed ? message('install.macos') : message('install.platform', platform))
   let centralPassed = false
-  if (!await executable(configuration.central)) lines.push(message('install.centralMissing', configuration.central))
+  const cli = await configuration.resolveCli()
+  if (!cli.executable) lines.push(message('install.centralMissing', configuration.central))
   else {
     try {
       await configuration.pi()

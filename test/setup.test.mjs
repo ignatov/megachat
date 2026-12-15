@@ -324,3 +324,45 @@ test('a Node.js 25 on the PATH is new enough, and the script has no upper bound'
   assert.equal(code, 0)
   assert.deepEqual(ran(commands, 'npx '), ['npx -y github:ignatov/megachat#semver:x install'])
 })
+
+test('setup prefers Air CLI 3.x with agents add claude-code over the Central rename stub, and falls back to Central when air is another tool', async t => {
+  const mac = await machine(t, { node: '22.19.0', acp: '{"agent_servers":{}}\n' })
+  await mkdir(join(mac.home, '.local', 'bin'), { recursive: true })
+  await executable(join(mac.home, '.local', 'bin', 'air'), `#!/bin/bash
+${logLine('air')}state="$HOME/.fake-air"
+case "$1" in
+  --version) echo "air 3.2.0 (commit: abc)" ;;
+  status)
+    printf 'Version  3.2.0\\n'
+    if [ -f "$state/login" ]; then printf 'Auth  JetBrains Team\\n'; else printf 'Auth  not connected\\n'; fi ;;
+  login)
+    IFS= read -r input || input=''
+    mkdir -p "$state"; touch "$state/login" ;;
+  agents)
+    [ "$2 $3" = "add claude-code" ] || exit 2
+    mkdir -p "$HOME/.claude"
+    printf '{"apiKeyHelper":"air gateway start --return-key","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:4100/wire/${SECRET}/"}}\\n' >"$HOME/.claude/settings.json" ;;
+esac
+`)
+  await executable(join(mac.home, '.local', 'bin', 'central'), `#!/bin/bash
+${logLine('central')}echo "Central CLI has been renamed to Air CLI." >&2
+exit 2
+`)
+  const first = await setup(mac)
+  assert.equal(first.code, 0, first.output)
+  assert.deepEqual(ran(first.commands, 'air '), ['air --version', 'air status', 'air login', 'air status', 'air agents add claude-code'])
+  assert.deepEqual(ran(first.commands, 'central '), [])
+
+  // Second run sees the Air Claude entry in ~/.claude/settings.json and skips `air agents add claude-code`.
+  const second = await setup(mac)
+  assert.equal(second.code, 0, second.output)
+  assert.deepEqual(ran(second.commands, 'air '), ['air --version', 'air status'])
+
+  // When ~/.local/bin/air is not JetBrains Air CLI, setup falls back to ~/.local/bin/central.
+  const fallback = await machine(t, { node: '22.19.0', central: true, login: true, claudeEntry: true, acp: '{"agent_servers":{}}\n' })
+  await executable(join(fallback.home, '.local', 'bin', 'air'), `#!/bin/bash\n${logLine('air')}echo "wrong tool" >&2\nexit 2\n`)
+  const res = await setup(fallback)
+  assert.equal(res.code, 0, res.output)
+  assert.deepEqual(ran(res.commands, 'air '), ['air --version'])
+  assert.deepEqual(ran(res.commands, 'central '), ['central status'])
+})
